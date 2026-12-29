@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Hearth</string>
+    <string name="share_receipt">Add receipt to Hearth</string>
+    <color name="cloth">#171F42</color>
+    <style name="Hearth" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/cloth</item>
+        <item name="android:colorAccent">#EEF0F8</item>
+    </style>
+</resources>

@@ -1,0 +1,183 @@
+package io.github.dain98.hearth
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertTextEquals
+import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume.assumeNotNull
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/**
+ * Drives the whole app against a real, empty Hearth server. Run it with test/app.sh, which starts one.
+ */
+@RunWith(AndroidJUnit4::class)
+class WholeAppTest {
+    @get:Rule val rule = createEmptyComposeRule()
+
+    private fun see(text: String) = try {
+        rule.waitUntil(15_000) { rule.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    } catch (_: ComposeTimeoutException) {
+        val shown = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNodes().flatMap { it.config[SemanticsProperties.Text] }
+        throw AssertionError("\"$text\" never appeared. On screen: ${shown.joinToString(" | ")}")
+    }
+    private fun field(label: String) = rule.onNode(hasSetTextAction() and hasContentDescription(label))
+    private fun type(label: String, text: String) { field(label).performScrollTo().performTextReplacement(text) }
+    /** Presses without a touch, which can miss a button that's still moving as the keyboard slides away. */
+    private fun press(text: String) { see(text); rule.onNode(hasText(text) and hasClickAction()).performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) }
+    private fun pressLabel(label: String) { rule.onNodeWithContentDescription(label).performScrollTo().performClick() }
+    private fun tab(name: String) { rule.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).performClick() }
+    private fun choose(label: String, option: String) { pressLabel(label); see(option); rule.onNodeWithText(option).performClick() }
+
+    /** A tilted photo of a receipt, shared the way another app would. */
+    private fun sharedReceipt(context: Context): Intent {
+        val photo = createBitmap(1200, 1200)
+        Canvas(photo).apply {
+            drawColor(Color.WHITE)
+            rotate(3f)
+            val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 38f; typeface = Typeface.MONOSPACE }
+            listOf("CORNER MARKET" to "", "Milk" to "4.49", "SUBTOTAL" to "14.73", "TOTAL" to "$15.76", "CASH" to "20.00", "CHANGE" to "4.24").forEachIndexed { i, (what, price) ->
+                drawText(what, 150f, 150f + i * 90, ink)
+                drawText(price, 900f, 150f + i * 90, ink)
+            }
+        }
+        val file = File(context.cacheDir, "photos/test.jpg").apply { parentFile!!.mkdirs() }
+        file.outputStream().use { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        return Intent(Intent.ACTION_SEND).setClass(context, MainActivity::class.java).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(context, "${context.packageName}.photos", file))
+    }
+
+    @Test fun setsUpAHouseAndUsesEveryPage() {
+        val server = InstrumentationRegistry.getArguments().getString("server")
+        assumeNotNull(server)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            see("Find your Hearth")
+            type("Address or invite link", "http://10.0.2.2:1")
+            press("Continue")
+            see("Nothing answered at that address")
+            type("Address or invite link", server!!)
+            press("Continue")
+
+            see("Set up your house")
+            type("What do you call the house?", "Test House")
+            choose("Currency", "USD, US Dollar")
+            type("Your name", "Dain")
+            type("Password", "short")
+            press("Set up house")
+            see("at least 8 characters.")
+            type("Password", "password-1")
+            press("Set up house")
+
+            see("Who does what around here?")
+            press("Add chore")
+            type("Chore", "Bathroom")
+            choose("How often", "Every day")
+            press("Add chore")
+            see("Your turn: Bathroom, due today")
+            pressLabel("Mark as done: Bathroom")
+            see("due tomorrow")
+
+            tab("Money")
+            press("Add expense")
+            type("What was it for?", "Weekly shop")
+            type("Amount (USD)", "12.345")
+            press("Add expense")
+            see("Enter the amount like")
+            type("Amount (USD)", "12.34")
+            type("Note (optional)", "Includes the cake")
+            // Turning the phone mustn't lose what's been typed.
+            scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+            rule.waitForIdle()
+            scenario.recreate()
+            see("Weekly shop")
+            field("What was it for?").assertTextEquals("Weekly shop")
+            scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+            press("Add expense")
+            see("Your share is $12.34.")
+            see("Includes the cake")
+
+            scenario.onActivity { it.startActivity(sharedReceipt(it)) }
+            see("Found a total of $15.76.")
+            field("What was it for?").assertTextEquals("CORNER MARKET")
+            press("Add expense")
+            see("Receipt attached.")
+
+            press("Add monthly bill")
+            type("Bill", "Rent")
+            type("Amount (USD)", "1000")
+            choose("How is it split?", "By percentage")
+            see("$1,000.00")
+            rule.onNodeWithContentDescription("Dain, percent").assertIsNotEnabled()
+            press("Add bill")
+            see("You pay, next on")
+            rule.onNode(hasText("Rent") and hasClickAction()).performScrollTo().performClick()
+            see("Edit monthly bill")
+            press("Delete bill")
+            see("Stop adding Rent each month?")
+            press("Delete bill")
+            see("Rent, broadband, energy")
+
+            tab("Supplies")
+            press("Add item")
+            type("Item", "Dish soap")
+            press("Add item")
+            see("About 30 days left")
+            press("It's run out")
+            see("Buy dish soap")
+            press("Bought it")
+            type("What did you pay? (USD)", "3")
+            press("Restock")
+            see("Nothing to buy right now")
+
+            tab("Notes")
+            press("Add note")
+            type("Title", "Wi-Fi")
+            type("Note", "Password: hunter2")
+            press("Add note")
+            see("Edited by you")
+
+            tab("House")
+            press("Invite housemate")
+            see("/join/")
+            press("Sign out")
+            see("Sign in to Hearth")
+            type("Your name", "Dain")
+            type("Password", "wrong-password")
+            press("Sign in")
+            see("don't match")
+            type("Password", "password-1")
+            press("Sign in")
+            see("Bathroom")
+        }
+        // A new start shows the house again without signing in.
+        ActivityScenario.launch(MainActivity::class.java).use { see("Bathroom") }
+    }
+}
