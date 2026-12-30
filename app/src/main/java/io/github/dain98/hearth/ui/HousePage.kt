@@ -13,7 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestPermissi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,8 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -61,46 +59,52 @@ fun HousePage(open: (String) -> Unit) {
     val context = LocalContext.current
     val task = rememberTask()
     var link by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    var picked by rememberSaveable { mutableStateOf<Int?>(null) }
     fun makeLink(path: String, about: String) = task.run {
         val api = hearth.api!!
         val made = withContext(Dispatchers.IO) { api.call<LinkPath>("POST", path, buildJsonObject {}) }
         link = api.base.toString().trimEnd('/') + made.path to about
     }
     Title(house.name, style = Headline)
-    MainButton("Invite housemate", { makeLink("/invites", "Send this to your new housemate.") }, enabled = !task.busy)
-    ErrorNote(task.error)
     link?.let { (url, about) ->
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Sheet("Your link", { link = null }) {
             StatusNote("$about It works once, within 7 days.")
             SelectionContainer { Text(url, style = Strong) }
-            QuietButton("Share link", { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) })
+            MainButton("Share link", { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) })
         }
     }
     Column {
-        Title("Housemates")
         house.active.forEach { m ->
             key(m.id) {
-                Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                    ListRow { Person(m, Modifier.weight(1f)); if (m.isHost) Text("Host", style = Small) }
-                    if (house.myself.isHost && m.id != house.me.id) Actions {
-                        QuietButton("Reset password", { makeLink("/members/${m.id}/reset", "Send this to ${m.name} to choose a new password.") }, Modifier.semantics { contentDescription = "Reset ${m.name}'s password" }, !task.busy)
-                        Remove("Remove ${m.name}", "Remove ${m.name} from the house? Their turns and share of the bills pass to everyone else, and past spending stays.", "/members/${m.id}")
-                    }
+                val manage = house.myself.isHost && m.id != house.me.id
+                ListRow(onClick = if (manage) ({ picked = m.id }) else null) {
+                    Person(m, Modifier.weight(1f))
+                    if (m.isHost) Text("Host", style = Small)
+                    if (manage) Drawing(Glyph.NEXT, Faded)
                 }
             }
         }
+        TextAction("Invite housemate", { makeLink("/invites", "Send this to your new housemate.") }, Modifier.padding(top = 4.dp), !task.busy)
+        ErrorNote(task.error)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    house.active.find { it.id == picked }?.let { m ->
+        val close = { picked = null }
+        Sheet(m.name, close) {
+            QuietButton("Reset password", { close(); makeLink("/members/${m.id}/reset", "Send this to ${m.name} to choose a new password.") }, enabled = !task.busy)
+            Remove("Remove from the house", "Remove ${m.name} from the house? Their turns and share of the bills pass to everyone else, and past spending stays.", "/members/${m.id}", close)
+        }
+    }
+    Column {
         Title("Settings")
-        QuietButton("You and how you get paid", { open("me") })
-        if (house.myself.isHost) QuietButton("House settings", { open("house") })
-        if (house.myself.isHost) QuietButton("Receipt scanning", { open("vision") })
+        NavRow("You and how you get paid", { open("me") })
+        if (house.myself.isHost) NavRow("House settings", { open("house") })
+        if (house.myself.isHost) NavRow("Receipt scanning", { open("vision") })
+        PhoneReminders()
     }
-    PhoneReminders()
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Connected to ${hearth.api?.base.toString().trimEnd('/')}", style = Small)
+    Column {
         val leaving = rememberTask()
-        QuietButton("Sign out", { leaving.run { hearth.signOut() } }, enabled = !leaving.busy)
+        TextAction("Sign out", { leaving.run { hearth.signOut() } }, enabled = !leaving.busy)
+        Text("Connected to ${hearth.api?.base.toString().trimEnd('/')}", style = Small)
     }
 }
 
@@ -113,13 +117,12 @@ private fun PhoneReminders() {
     var refused by rememberSaveable { mutableStateOf(false) }
     fun turn(to: Boolean) { on = to; scope.launch(Dispatchers.IO) { app.remind(to) } }
     val ask = rememberLauncherForActivityResult(RequestPermission()) { yes -> refused = !yes; if (yes) turn(true) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Title("Reminders on this phone")
-        CheckRow(on, { to ->
+    Column {
+        SwitchRow("Remind me on this phone", on) { to ->
             val allowed = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (to && !allowed) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else { refused = false; turn(to) }
-        }) { Text("Tell me about my chores and low supplies") }
-        Text("Once a day, some time after ${"%02d:00".format(house.reminderHour)} house time. Android decides the exact moment." + if (house.me.ntfyTopic != null) " You also get these through ntfy, so you may want only one of them." else "", style = Small)
+        }
+        if (on) Text("Your chores and low supplies, once a day, some time after ${"%02d:00".format(house.reminderHour)} house time. Android decides the exact moment." + if (house.me.ntfyTopic != null) " You also get these through ntfy, so you may want only one of them." else "", style = Small)
         if (refused) ErrorNote("Android is blocking notifications from Hearth. Allow them in the phone's settings, then try again.")
     }
 }
@@ -166,7 +169,7 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     }
     Actions {
         PhotoButtons(if (avatar != null) "Change photo" else "Add photo", !photo.busy) { uri -> photo.run { avatar = square(openPhoto(context, uri, 512).bitmap, 128).jpeg(85) } }
-        if (avatar != null) QuietButton("Remove photo", { avatar = null })
+        if (avatar != null) TextAction("Remove photo", { avatar = null })
     }
     ErrorNote(photo.error)
     ColorPicker(color, house.active.filter { it.id != me.id }.map { it.color }) { color = it }

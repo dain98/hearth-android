@@ -63,11 +63,12 @@ fun Connect() = Towel(SKY) {
     val hearth = LocalHearth.current
     var address by rememberSaveable { mutableStateOf("") }
     val task = rememberTask()
+    val go = { task.run { hearth.connect(address) } }
     Title("Find your Hearth", style = Headline)
     Text("Enter the address you open Hearth at, or paste the invite link someone sent you.")
-    Field("Address or invite link", address, { address = it }, placeholder = "hearth.example.com", keyboard = KeyboardType.Uri, max = 500)
+    Field("Address or invite link", address, { address = it }, placeholder = "hearth.example.com", keyboard = KeyboardType.Uri, max = 500, onGo = go)
     ErrorNote(task.error)
-    MainButton(if (task.busy) "Looking…" else "Continue", { task.run { hearth.connect(address) } }, enabled = !task.busy)
+    MainButton(if (task.busy) "Looking…" else "Continue", go, enabled = !task.busy)
 }
 
 @Composable
@@ -76,7 +77,7 @@ private fun ColumnScope.Where(base: String) {
     val task = rememberTask()
     if (base.startsWith("http:")) Text("This address isn't encrypted, so anyone on the same network could read your password. Use an https:// address if your Hearth has one.", style = Small)
     Text("Connected to ${base.trimEnd('/')}", style = Small)
-    QuietButton("Use another address", { task.run { hearth.changeAddress() } })
+    TextAction("Use another address", { task.run { hearth.changeAddress() } })
 }
 
 @Composable
@@ -95,11 +96,12 @@ fun Login(screen: Screen.Enter) = Towel(SKY) {
     var name by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     val task = rememberTask()
+    val go = { task.run { hearth.enter("/login", buildJsonObject { put("name", need(name, "Your name")); put("password", password) }) } }
     Title("Sign in to Hearth", style = Headline)
     Field("Your name", name, { name = it }, caps = KeyboardCapitalization.Words, content = ContentType.Username)
-    Field("Password", password, { password = it }, hint = "Forgotten it? Ask the host for a reset link, then paste it as the address.", keyboard = KeyboardType.Password, content = ContentType.Password)
+    Field("Password", password, { password = it }, hint = "Forgotten it? Ask the host for a reset link, then paste it as the address.", keyboard = KeyboardType.Password, content = ContentType.Password, onGo = go)
     ErrorNote(task.error)
-    MainButton("Sign in", { task.run { hearth.enter("/login", buildJsonObject { put("name", need(name, "Your name")); put("password", password) }) } }, enabled = !task.busy)
+    MainButton("Sign in", go, enabled = !task.busy)
     Where(screen.base)
 }
 

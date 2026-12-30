@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,8 +43,10 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -60,7 +62,6 @@ import io.github.dain98.hearth.core.addDays
 import io.github.dain98.hearth.core.dateInWeek
 import io.github.dain98.hearth.core.dayName
 import io.github.dain98.hearth.core.describe
-import io.github.dain98.hearth.core.listOfNames
 import io.github.dain98.hearth.core.myTurns
 import io.github.dain98.hearth.core.slots
 import io.github.dain98.hearth.core.startFrom
@@ -72,6 +73,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import kotlin.math.roundToInt
+
+/** How many of your later turns show before asking for the rest. */
+private const val SOON = 2
 
 private fun columnName(house: House, i: Int) = when (i) {
     0 -> "This week"
@@ -94,14 +98,14 @@ fun RotaPage(open: (String) -> Unit) {
     val turns = myTurns(house)
     val nextMonday = dateInWeek(house.week + 1, 0)
     val (mine, later) = turns.partition { it.second.due < nextMonday }
-    val needed = house.supplies.filter { it.needed }
+    var allLater by rememberSaveable { mutableStateOf(false) }
 
     Title(
         when {
             house.chores.isEmpty() -> "Who does what around here?"
             mine.isEmpty() -> "Nothing left for you this week"
-            mine.size == 1 -> "Your turn: ${mine[0].first.name}, ${dueText(house, mine[0].second)}"
-            else -> "Your turn: ${listOfNames(mine.map { it.first.name })}"
+            mine.size == 1 -> "One chore for you this week"
+            else -> "${mine.size} chores for you this week"
         }, style = Headline,
     )
     if (house.chores.isEmpty()) {
@@ -110,55 +114,61 @@ fun RotaPage(open: (String) -> Unit) {
     }
     ErrorNote(task.error)
 
-    listOf("This week" to mine, "Coming up" to later).forEach { (title, items) ->
-        if (items.isEmpty()) return@forEach
-        Column {
-            Title(title, Modifier.padding(bottom = 6.dp))
-            items.forEach { (chore, t) ->
-                ListRow {
-                    Box(Modifier.size(84.dp, 52.dp).cloth(thread(house.myself.color), if (items === mine) Weave.NOW else Weave.LATER, t.late).padding(6.dp).clearAndSetSemantics {}, Alignment.BottomStart) { Tag(dayMonth(t.due)) }
-                    Column(Modifier.weight(1f).clickable(role = Role.Button) { open("turn:${chore.id}:${t.due}") }.heightIn(min = 48.dp), Arrangement.Center) {
-                        Text(chore.name, style = Strong)
-                        Text(if (items === mine) dueText(house, t) else "${weekday(t.due)}, ${howSoon(house.today, t.due)}", style = Small)
-                    }
-                    if (items === mine) MainButton("Done", { task.run { act("PUT", "/chores/${chore.id}/turns/${t.due}", done(true)) } }, Modifier.semantics { contentDescription = "Mark as done: ${chore.name}" }, !task.busy)
+    if (mine.isNotEmpty()) Column {
+        mine.forEach { (chore, t) ->
+            ListRow {
+                Column(Modifier.weight(1f).clickable(role = Role.Button) { open("turn:${chore.id}:${t.due}") }.heightIn(min = 48.dp), Arrangement.Center) {
+                    Text(chore.name, style = Strong)
+                    Text(dueText(house, t).replaceFirstChar(Char::uppercase), style = if (t.late) Small.copy(color = Linen) else Small)
                 }
+                MainButton("Done", { task.run { act("PUT", "/chores/${chore.id}/turns/${t.due}", done(true)) } }, Modifier.semantics { contentDescription = "Mark as done: ${chore.name}" }, !task.busy)
             }
         }
     }
 
-    if (house.chores.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Title("Chores")
-            QuietButton("Add chore", { open("chore:new") })
+    if (later.isNotEmpty()) Column {
+        Title("Coming up for you", Modifier.padding(bottom = 4.dp))
+        later.take(if (allLater) later.size else SOON).forEach { (chore, t) ->
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { open("turn:${chore.id}:${t.due}") }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Text(chore.name, Modifier.weight(1f))
+                Text("${dayMonth(t.due)}, ${howSoon(house.today, t.due)}", style = Small)
+            }
         }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            QuietButton("Earlier", { column-- }, enabled = column > 0)
+        if (later.size > SOON) TextAction(if (allLater) "Show fewer" else "Show all ${later.size}", { allLater = !allLater })
+    }
+
+    if (house.chores.isNotEmpty()) Column {
+        Row(Modifier.fillMaxWidth().offset(x = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Title("Rota", Modifier.offset(x = (-12).dp).weight(1f))
+            IconAction(Glyph.BACK, "Earlier", { column-- }, enabled = column > 0)
             Text(columnName(house, column), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Strong)
-            QuietButton("Later", { column++ }, enabled = column < 3)
+            IconAction(Glyph.NEXT, "Later", { column++ }, enabled = column < 3)
         }
         house.chores.forEach { c ->
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Column(Modifier.fillMaxWidth().clickable(onClickLabel = "Edit ${c.name}", role = Role.Button) { open("chore:${c.id}") }.heightIn(min = 48.dp), Arrangement.Center) {
-                    Text(c.name, style = Strong)
-                    Text(describe(c.schedule), style = Small)
-                    if (c.weeks.all { it.isEmpty() }) Text("Next: ${house.nameOf(c.next.memberId)}, ${dayMonth(c.next.due)}", style = Small)
+            val week = c.weeks.getOrElse(column) { emptyList() }
+            val alone = week.singleOrNull()
+            Column(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable(onClickLabel = "Edit ${c.name}", role = Role.Button) { open("chore:${c.id}") }.heightIn(min = 48.dp), Arrangement.Center) {
+                        Text(c.name, style = Strong)
+                        Text(describe(c.schedule), style = Small)
+                        if (c.weeks.all { it.isEmpty() }) Text("Next: ${house.nameOf(c.next.memberId)}, ${dayMonth(c.next.due)}", style = Small)
+                    }
+                    if (alone != null) Cell(house, alone, column == 0, Modifier.width(128.dp)) { open("turn:${c.id}:${alone.due}") }
                 }
-                val week = c.weeks.getOrElse(column) { emptyList() }
-                if (week.isEmpty()) Box(Modifier.fillMaxWidth().height(20.dp).background(Fold))
-                // Up to four side by side, so a week of daily turns still has room to read and tap.
-                week.chunked(4).forEach { row ->
+                // A week of daily turns fits on one line, each with its day underneath.
+                if (week.size > 1) week.chunked(7).forEach { row ->
                     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp)) {
-                        row.forEach { t -> Cell(house, t, column == 0, row.size > 2, Modifier.weight(1f)) { open("turn:${c.id}:${t.due}") } }
-                        if (week.size > 4) repeat(4 - row.size) { Box(Modifier.weight(1f)) }
+                        row.forEach { t ->
+                            if (week.size > 3) Day(house, t, column == 0, Modifier.weight(1f)) { open("turn:${c.id}:${t.due}") }
+                            else Cell(house, t, column == 0, Modifier.weight(1f)) { open("turn:${c.id}:${t.due}") }
+                        }
+                        if (week.size > 7) repeat(7 - row.size) { Box(Modifier.weight(1f)) }
                     }
                 }
             }
         }
     }
-
-    house.transfers.filter { it.from == house.me.id }.forEach { Text("To settle up, you pay ${house.member(it.to).name} ${house.cash(it.amount)}.") }
-    if (needed.isNotEmpty()) Text("To buy: ${listOfNames(needed.map { it.name.lowercase() })}.")
 }
 
 private fun done(yes: Boolean) = buildJsonObject { put("done", yes) }
@@ -179,35 +189,53 @@ private fun Modifier.cloth(color: Color, weave: Weave, late: Boolean) = clipToBo
 @Composable
 private fun Tag(text: String, plain: Boolean = false) = Box(Modifier.background(if (plain) Color.Transparent else Cloth).padding(horizontal = if (plain) 0.dp else 6.dp)) { OneLine(text, Small.copy(color = if (plain) Faded else Linen)) }
 
+private fun weaveOf(t: Turn, now: Boolean) = when { t.done -> Weave.DONE; t.missed -> Weave.MISSED; now -> Weave.NOW; else -> Weave.LATER }
+
+/** What a screen reader says for a turn, which also opens it. */
+private fun Modifier.turn(house: House, t: Turn, onOpen: () -> Unit) = clickable(onClick = onOpen).clearAndSetSemantics {
+    role = Role.Button
+    contentDescription = listOf(house.member(t.memberId).name, weekdayDate(t.due), when { t.done -> "done"; t.late -> "late"; t.missed -> "missed"; else -> "" }).filter { it.isNotEmpty() }.joinToString()
+    onClick { onOpen(); true }
+}
+
 @Composable
-private fun Cell(house: House, t: Turn, now: Boolean, narrow: Boolean, modifier: Modifier, onOpen: () -> Unit) {
+private fun Cell(house: House, t: Turn, now: Boolean, modifier: Modifier, onOpen: () -> Unit) {
     val member = house.member(t.memberId)
-    val state = when { t.done -> "done"; t.late -> "late"; t.missed -> "missed"; else -> "" }
-    val weave = when { t.done -> Weave.DONE; t.missed -> Weave.MISSED; now -> Weave.NOW; else -> Weave.LATER }
     val plain = t.done || t.missed
-    Column(
-        modifier.height(if (narrow) 76.dp else 84.dp).cloth(thread(member.color), weave, t.late).clickable(onClick = onOpen)
-            .clearAndSetSemantics { role = Role.Button; contentDescription = listOf(member.name, weekdayDate(t.due), state).filter { it.isNotEmpty() }.joinToString() }.padding(7.dp),
-        Arrangement.SpaceBetween,
-    ) {
-        Box(Modifier.align(Alignment.End)) { Tag(dayMonth(t.due), plain) }
-        Tag((if (t.done) "✓ " else "") + member.name + if (!narrow && state.isNotEmpty() && !t.done) ", $state" else "", plain)
+    Column(modifier.turn(house, t, onOpen).heightIn(min = 60.dp).cloth(thread(member.color), weaveOf(t, now), t.late).padding(7.dp), Arrangement.spacedBy(2.dp)) {
+        Tag((if (t.done) "✓ " else "") + member.name, plain)
+        Tag(if (t.missed) "Missed" else dayMonth(t.due), plain)
+    }
+}
+
+/** One of many in a week: whose it is by colour and initial, over the day. */
+@Composable
+private fun Day(house: House, t: Turn, now: Boolean, modifier: Modifier, onOpen: () -> Unit) {
+    val member = house.member(t.memberId)
+    Column(modifier.turn(house, t, onOpen), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).cloth(thread(member.color), weaveOf(t, now), t.late), Alignment.Center) {
+            Tag(if (t.done) "✓" else member.name.take(member.name.offsetByCodePoints(0, 1)), t.done || t.missed)
+        }
+        val today = t.due == house.today
+        OneLine(dayOnly(t.due), Small.copy(color = if (today) Linen else Faded, fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal))
     }
 }
 
 @Composable
-fun TurnEditor(chore: Chore, turn: Turn, onClose: () -> Unit) = Editor(chore.name, onClose) {
+fun TurnEditor(chore: Chore, turn: Turn, onClose: () -> Unit) = Sheet(chore.name, onClose) {
     val house = LocalHouse.current
     val task = rememberTask()
     var to by rememberSaveable { mutableIntStateOf(house.active.firstOrNull { it.id != turn.memberId }?.id ?: turn.memberId) }
     var swap by rememberSaveable { mutableStateOf(false) }
+    var giving by rememberSaveable { mutableStateOf(false) }
     val giveBack = if (to == turn.memberId) null else turnInReturn(chore, turn, to)
     val swapping = swap && giveBack != null
     fun change(body: JsonElement) = task.run { act("PUT", "/chores/${chore.id}/turns/${turn.due}", body); onClose() }
     Person(house.member(turn.memberId))
     Text(if (turn.done) "Finished, for ${weekdayDate(turn.due)}." else "${if (turn.late || turn.missed) "Was due" else "Due"} ${weekdayDate(turn.due)}.")
     if (turn.open) MainButton(if (turn.done) "Mark as not done" else "Mark as done", { change(done(!turn.done)) }, enabled = !task.busy)
-    if (!turn.done && house.active.size > 1) {
+    if (!turn.done && house.active.size > 1 && !giving) TextAction("Give this turn to someone else", { giving = true })
+    if (!turn.done && house.active.size > 1 && giving) {
         MemberChoice("Give this turn to", to, { to = it })
         if (giveBack != null) CheckRow(swap, { swap = it }) {
             Text("In return, ${if (turn.memberId == house.me.id) "you take" else "${house.member(turn.memberId).name} takes"} ${if (to == house.me.id) "your" else "${house.member(to).name}'s"} next turn (${weekdayDate(giveBack.due)})")
@@ -283,11 +311,11 @@ private fun ScheduleField(value: Schedule, onChange: (Schedule) -> Unit) {
             if (value is Schedule.Nth) Choice("Weekday", value.weekday, WEEKDAYS.mapIndexed { i, d -> i to d }, { onChange(value.copy(weekday = it)) })
         }
     }
-    if (value is Schedule.Week && (custom || value.days.size < 7)) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Arrangement.spacedBy(4.dp)) {
+    if (value is Schedule.Week && (custom || value.days.size < 7)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
         WEEKDAYS.forEachIndexed { i, d ->
             val on = i in value.days
             Box(
-                Modifier.size(48.dp).background(if (on) Linen else Color.Transparent, Corner).border(2.dp, if (on) Linen else Seam, Corner).toggleable(on, role = Role.Checkbox) {
+                Modifier.weight(1f).height(48.dp).background(if (on) Linen else Color.Transparent, Corner).border(2.dp, if (on) Linen else Seam, Corner).toggleable(on, role = Role.Checkbox) {
                     // From a single day, tapping another moves the chore. Custom always adds and removes.
                     val days = if (!custom && value.days.size == 1) listOf(i) else if (on) value.days - i else (value.days + i).sorted()
                     if (days.isNotEmpty()) onChange(value.copy(days = days))

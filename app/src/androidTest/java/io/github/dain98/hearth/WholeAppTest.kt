@@ -54,8 +54,11 @@ class WholeAppTest {
     private fun type(label: String, text: String) { field(label).performScrollTo().performTextReplacement(text) }
     /** Presses without a touch, which can miss a button that's still moving as the keyboard slides away. */
     private fun press(text: String) { see(text); rule.onNode(hasText(text) and hasClickAction()).performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick) }
-    private fun pressLabel(label: String) { rule.onNodeWithContentDescription(label).performScrollTo().performClick() }
+    private fun pressLabel(label: String) { rule.onNodeWithContentDescription(label).performSemanticsAction(SemanticsActions.OnClick); rule.waitForIdle() }
     private fun tab(name: String) { rule.onNode(hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected)).performClick() }
+    private fun addMoney(what: String) { rule.onNodeWithContentDescription("Add").performClick(); press(what) }
+    /** Sheets close when something outside them is pressed. */
+    private fun closeSheet() { rule.onNode(hasContentDescription("Close sheet")).performClick(); rule.waitForIdle() }
     private fun choose(label: String, option: String) { pressLabel(label); see(option); rule.onNodeWithText(option).performClick() }
 
     /** A tilted photo of a receipt, shared the way another app would. */
@@ -101,18 +104,20 @@ class WholeAppTest {
             type("Chore", "Bathroom")
             choose("How often", "Every day")
             press("Add chore")
-            see("Your turn: Bathroom, due today")
+            see("One chore for you this week")
+            see("Due today")
             pressLabel("Mark as done: Bathroom")
-            see("due tomorrow")
+            see("Due tomorrow")
 
             tab("Money")
-            press("Add expense")
+            addMoney("Expense")
             type("What was it for?", "Weekly shop")
             type("Amount (USD)", "12.345")
             press("Add expense")
             see("Enter the amount like")
             type("Amount (USD)", "12.34")
-            type("Note (optional)", "Includes the cake")
+            press("Add a note")
+            type("Note", "Includes the cake")
             // Turning the phone mustn't lose what's been typed.
             scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
             rule.waitForIdle()
@@ -121,38 +126,43 @@ class WholeAppTest {
             field("What was it for?").assertTextEquals("Weekly shop")
             scenario.onActivity { it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
             press("Add expense")
-            see("Your share is $12.34.")
+            see("You paid, all yours")
             see("Includes the cake")
 
             scenario.onActivity { it.startActivity(sharedReceipt(it)) }
             see("Found a total of $15.76.")
             field("What was it for?").assertTextEquals("CORNER MARKET")
             press("Add expense")
-            see("Receipt attached.")
+            see("CORNER MARKET")
+            see("$15.76")
 
-            press("Add monthly bill")
+            addMoney("Monthly bill")
             type("Bill", "Rent")
             type("Amount (USD)", "1000")
-            choose("How is it split?", "By percentage")
+            choose("How is it split?", "Percentage")
             see("$1,000.00")
             rule.onNodeWithContentDescription("Dain, percent").assertIsNotEnabled()
             press("Add bill")
+            press("Monthly bills")
             see("You pay, next on")
             rule.onNode(hasText("Rent") and hasClickAction()).performScrollTo().performClick()
             see("Edit monthly bill")
             press("Delete bill")
             see("Stop adding Rent each month?")
             press("Delete bill")
+            // Back to the list the bill was opened from.
             see("Rent, broadband, energy")
+            pressLabel("Close")
 
             tab("Supplies")
             press("Add item")
             type("Item", "Dish soap")
             press("Add item")
             see("About 30 days left")
+            press("Dish soap")
             press("It's run out")
             see("Buy dish soap")
-            press("Bought it")
+            pressLabel("Bought Dish soap")
             type("What did you pay? (USD)", "3")
             press("Restock")
             see("Nothing to buy right now")
@@ -167,6 +177,7 @@ class WholeAppTest {
             tab("House")
             press("Invite housemate")
             see("/join/")
+            closeSheet()
             press("Sign out")
             see("Sign in to Hearth")
             type("Your name", "Dain")
