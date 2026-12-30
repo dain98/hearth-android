@@ -6,7 +6,15 @@ The Android app for [Hearth](https://github.com/dain98/hearth), a self-hosted ap
 - **Daily reminders** without ntfy. Turn them on under House.
 - **The last version of the house when you're offline.** You can read it, but changes need a connection.
 
-It needs Android 8 or newer and a Hearth server the phone can reach. The first time, enter the address you open Hearth at, or paste an invite link.
+## Install it
+
+1. On your phone, download the `.apk` file from the [latest release](https://github.com/dain98/hearth-android/releases/latest).
+2. Open it, and allow your browser to install apps if Android asks.
+3. Enter the address you open Hearth at, or paste an invite link.
+
+It needs Android 8 or newer and a Hearth server the phone can reach.
+
+To update, install the newer file over the old one. [Obtainium](https://obtainium.imranr.dev) can do that for you: add this repo's address to it.
 
 ## Build it
 
