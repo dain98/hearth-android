@@ -62,6 +62,7 @@ import io.github.dain98.hearth.core.addDays
 import io.github.dain98.hearth.core.dateInWeek
 import io.github.dain98.hearth.core.dayName
 import io.github.dain98.hearth.core.describe
+import io.github.dain98.hearth.core.initialsOf
 import io.github.dain98.hearth.core.myTurns
 import io.github.dain98.hearth.core.slots
 import io.github.dain98.hearth.core.startFrom
@@ -214,7 +215,7 @@ private fun Day(house: House, t: Turn, now: Boolean, modifier: Modifier, onOpen:
     val member = house.member(t.memberId)
     Column(modifier.turn(house, t, onOpen), Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
         Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).cloth(thread(member.color), weaveOf(t, now), t.late), Alignment.Center) {
-            Tag(if (t.done) "✓" else member.name.take(member.name.offsetByCodePoints(0, 1)), t.done || t.missed)
+            Tag(if (t.done) "✓" else house.initialsOf(member), t.done || t.missed)
         }
         val today = t.due == house.today
         OneLine(dayOnly(t.due), Small.copy(color = if (today) Linen else Faded, fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal))

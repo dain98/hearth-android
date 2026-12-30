@@ -9,6 +9,13 @@ import org.junit.Test
 class RulesTest {
     private fun shares(vararg p: Long) = p.mapIndexed { i, a -> Share(i + 1, a) }
 
+    @Test fun `initials tell housemates apart`() {
+        val house = listOf("naihyen", "Noah", "Nora", "Dain")
+        assertEquals(listOf("na", "Noa", "Nor", "D"), house.map { n -> initials(n, house - n) })
+        assertEquals("Sa", initials("Sam", listOf("Samantha")))
+        assertEquals("🦊", initials("🦊 Fox", listOf("Allen")))
+    }
+
     @Test fun `weeks turn over on Monday, including across a new year`() {
         assertEquals(0, weekdayOf("2026-12-28"))
         assertEquals(weekOf("2026-12-28"), weekOf("2027-01-03"))
