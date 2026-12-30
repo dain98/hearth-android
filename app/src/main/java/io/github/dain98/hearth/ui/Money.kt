@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
@@ -45,9 +45,11 @@ import androidx.core.net.toUri
 import io.github.dain98.hearth.core.ALL
 import io.github.dain98.hearth.core.Bill
 import io.github.dain98.hearth.core.Expense
+import io.github.dain98.hearth.core.House
 import io.github.dain98.hearth.core.ReceiptFacts
 import io.github.dain98.hearth.core.Share
 import io.github.dain98.hearth.core.Split
+import io.github.dain98.hearth.core.Transfer
 import io.github.dain98.hearth.core.apportion
 import io.github.dain98.hearth.core.moneyInput
 import io.github.dain98.hearth.core.parseDecimal
@@ -72,12 +74,12 @@ import kotlin.math.roundToLong
 private const val PAGE = 50
 
 @Composable
-fun MoneyPage(open: (String) -> Unit, scan: (Uri) -> Unit) {
+fun MoneyPage(open: (String) -> Unit) {
     val house = LocalHouse.current
-    val context = LocalContext.current
-    val task = rememberTask()
     var shown by rememberSaveable { mutableIntStateOf(PAGE) }
-    var zelle by rememberSaveable { mutableStateOf<String?>(null) }
+    // The payment in the open sheet: from, to, amount and the ledger then. It's kept as it was when opened, because
+    // the house refreshes underneath, and someone may already have sent this amount.
+    var settling by rememberSaveable { mutableStateOf<List<Long>?>(null) }
     val balance = house.balances.firstOrNull { it.memberId == house.me.id }?.amount ?: 0
     Title(
         when {
@@ -87,47 +89,114 @@ fun MoneyPage(open: (String) -> Unit, scan: (Uri) -> Unit) {
             else -> "Everyone is settled up"
         }, style = Headline,
     )
-    Actions {
-        MainButton("Add expense", { open("expense:new") })
-        PhotoButtons("Scan receipt", onPick = scan)
-        QuietButton("Add monthly bill", { open("bill:new") })
-    }
-
-    if (house.transfers.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Title("To settle up")
-        house.transfers.forEach { t ->
-            val payee = house.member(t.to)
-            val mine = t.from == house.me.id
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    Text("${house.nameOf(t.from)} ${if (mine) "pay" else "pays"} ${if (t.to == house.me.id) "you" else payee.name} ${house.cash(t.amount)}", Modifier.weight(1f))
-                    QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, house.ledger)) } }, enabled = !task.busy)
+    Column {
+        house.transfers.sortedByDescending { it.from == house.me.id }.forEach { t ->
+            val show = { settling = listOf(t.from.toLong(), t.to.toLong(), t.amount, house.ledger) }
+            ListRow(onClick = show) {
+                Column(Modifier.weight(1f)) {
+                    Text(paying(house, t))
+                    if (t.from == house.me.id) Text(house.cash(t.amount), style = Strong)
                 }
-                if (mine) {
-                    val options = payOptions(payee.paypal, payee.venmo, payee.zelle, t.amount, house.currency, "Settling up on Hearth")
-                    Actions {
-                        options.forEach { o ->
-                            MainButton("${o.service} ${house.cash(t.amount)}", {
-                                if (o.url == null) zelle = if (zelle == o.to) null else o.to
-                                else try { context.startActivity(Intent(Intent.ACTION_VIEW, o.url.toUri())) } catch (_: ActivityNotFoundException) { task.error = "This phone has no app that can open ${o.service}." }
-                            }, Modifier.semantics { contentDescription = "Pay ${payee.name} with ${o.service}, ${house.cash(t.amount)}" })
-                        }
-                    }
-                    if (zelle != null && zelle == payee.zelle) {
-                        Text("Zelle only works inside your bank's app, so it can't be opened from here. Send ${house.cash(t.amount)} there to:")
-                        SelectionContainer { Text(payee.zelle.orEmpty(), style = Strong) }
-                    }
-                    if (payee.paypal == null && payee.venmo == null && payee.zelle == null) Text("${payee.name} hasn't added PayPal, Venmo or Zelle yet.", style = Small)
+                if (t.from == house.me.id) MainButton("Settle up", show, Modifier.semantics { contentDescription = "Settle up with ${house.member(t.to).name}" })
+                else {
+                    Text(house.cash(t.amount), style = Strong)
+                    Drawing(Glyph.NEXT, Faded)
                 }
             }
         }
-        ErrorNote(task.error)
-        QuietButton("Record another payment", { open("pay") })
+        if (house.bills.isNotEmpty()) NavRow("Monthly bills", { open("bills") }) {
+            val next = house.bills.minOf { it.nextOn }
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Monthly bills")
+                    Text("Next on ${dayMonth(next)}", style = Small)
+                }
+                Text(house.cash(house.bills.sumOf { it.amount }), style = Strong)
+            }
+        }
     }
+    settling?.let { (from, to, amount, after) -> SettleSheet(Transfer(from.toInt(), to.toInt(), amount), after) { settling = null } }
 
     Column {
-        Title("Monthly bills", Modifier.padding(bottom = 6.dp))
-        if (house.bills.isEmpty()) Text("Rent, broadband, energy: add each once and Hearth splits it every month.")
+        Title("Spending")
+        if (house.expenses.isEmpty()) Text("Nothing yet. Add the first thing someone paid for on everyone's behalf.", Modifier.padding(top = 6.dp))
+        house.expenses.take(shown).groupBy { it.date.take(7) }.forEach { (_, month) ->
+            Text(monthYear(month[0].date), Modifier.padding(top = 10.dp), style = Small)
+            month.forEach { e ->
+                ListRow(onClick = { open("expense:${e.id}") }) {
+                    Column(Modifier.weight(1f)) {
+                        if (e.isPayment) Text("${house.nameOf(e.payerId)} paid ${e.shares[0].memberId.let { if (it == house.me.id) "you" else house.member(it).name }} back")
+                        else {
+                            Text(e.description)
+                            Text(house.nameOf(e.payerId) + " paid, " + (e.shares.of(house.me.id)?.takeIf { it > 0 }?.let { if (it == e.amount) "all yours" else "your share ${house.cash(it)}" } ?: "none of it yours"), style = Small)
+                        }
+                        if (e.note.isNotEmpty()) OneLine(e.note, Small)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(house.cash(e.amount), style = Strong)
+                        Text(dayMonth(e.date), style = Small)
+                    }
+                }
+            }
+        }
+        if (house.expenses.size > shown) TextAction("Show older spending", { shown += PAGE }, Modifier.padding(top = 6.dp))
+    }
+}
+
+private fun paying(house: House, t: Transfer) = "${house.nameOf(t.from)} ${if (t.from == house.me.id) "pay" else "pays"} ${if (t.to == house.me.id) "you" else house.member(t.to).name}"
+
+/** Ways to pay, for whoever owes it, and marking it as paid. */
+@Composable
+private fun SettleSheet(t: Transfer, after: Long, onClose: () -> Unit) {
+    val house = LocalHouse.current
+    val context = LocalContext.current
+    val task = rememberTask()
+    var zelle by rememberSaveable { mutableStateOf(false) }
+    val payee = house.member(t.to)
+    val current = t in house.transfers
+    Sheet("${paying(house, t)} ${house.cash(t.amount)}", onClose) {
+        if (!current) StatusNote("This has changed since you opened it. Only mark it as paid if ${house.cash(t.amount)} was already sent.")
+        else if (t.from == house.me.id) {
+            Actions {
+                payOptions(payee.paypal, payee.venmo, payee.zelle, t.amount, house.currency, "Settling up on Hearth").forEach { o ->
+                    MainButton(o.service, {
+                        if (o.url == null) zelle = !zelle
+                        else try { context.startActivity(Intent(Intent.ACTION_VIEW, o.url.toUri())) } catch (_: ActivityNotFoundException) { task.error = "This phone has no app that can open ${o.service}." }
+                    }, Modifier.semantics { contentDescription = "Pay ${payee.name} with ${o.service}, ${house.cash(t.amount)}" })
+                }
+            }
+            if (zelle && payee.zelle != null) {
+                Text("Zelle only works inside your bank's app, so it can't be opened from here. Send ${house.cash(t.amount)} there to:")
+                SelectionContainer { Text(payee.zelle, style = Strong) }
+            }
+            if (payee.paypal == null && payee.venmo == null && payee.zelle == null) Text("${payee.name} hasn't added PayPal, Venmo or Zelle yet.", style = Small)
+        }
+        QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, after)); onClose() } }, enabled = !task.busy)
+        ErrorNote(task.error)
+    }
+}
+
+/** Everything that can be added under Money. */
+@Composable
+fun AddMoneySheet(open: (String) -> Unit, scan: (Uri) -> Unit, onClose: () -> Unit) = Sheet("Add", onClose) {
+    val house = LocalHouse.current
+    // The sheet stays open behind the camera, because closing it would lose the photo.
+    val photo = rememberPhotoSource { onClose(); scan(it) }
+    fun go(what: String) { onClose(); open(what) }
+    Column {
+        NavRow("Expense", { go("expense:new") }, seam = Seam)
+        NavRow("Photo of a receipt", photo.camera, seam = Seam)
+        NavRow("Receipt from your photos", photo.gallery, seam = Seam)
+        NavRow("Monthly bill", { go("bill:new") }, seam = if (house.transfers.isEmpty()) Fold else Seam)
+        if (house.transfers.isNotEmpty()) NavRow("Payment between housemates", { go("pay") })
+    }
+}
+
+@Composable
+fun BillsPage(open: (String) -> Unit, onClose: () -> Unit) = Editor("Monthly bills", onClose) {
+    val house = LocalHouse.current
+    if (house.bills.isEmpty()) Text("Rent, broadband, energy: add each once and Hearth splits it every month.")
+    else Column {
         house.bills.forEach { b ->
             ListRow(onClick = { open("bill:${b.id}") }) {
                 Column(Modifier.weight(1f)) {
@@ -139,31 +208,7 @@ fun MoneyPage(open: (String) -> Unit, scan: (Uri) -> Unit) {
             }
         }
     }
-
-    Column {
-        Title("Spending", Modifier.padding(bottom = 6.dp))
-        if (house.expenses.isEmpty()) Text("Nothing yet. Add the first thing someone paid for on everyone's behalf.")
-        house.expenses.take(shown).groupBy { it.date.take(7) }.forEach { (_, month) ->
-            Text(monthYear(month[0].date), Modifier.padding(top = 14.dp), Faded)
-            month.forEach { e ->
-                ListRow(onClick = { open("expense:${e.id}") }) {
-                    Column(Modifier.weight(1f)) {
-                        if (e.isPayment) Text("${house.nameOf(e.payerId)} paid ${e.shares[0].memberId.let { if (it == house.me.id) "you" else house.member(it).name }} back")
-                        else {
-                            Text(e.description)
-                            Text(house.nameOf(e.payerId) + " paid. " + (e.shares.of(house.me.id)?.takeIf { it > 0 }?.let { "Your share is ${house.cash(it)}." } ?: "You're not in this one.") + if (e.hasReceipt) " Receipt attached." else "", style = Small)
-                        }
-                        if (e.note.isNotEmpty()) Text(e.note, style = Small.copy(color = Linen))
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(house.cash(e.amount), style = Strong)
-                        Text(dayMonth(e.date), style = Small)
-                    }
-                }
-            }
-        }
-        if (house.expenses.size > shown) QuietButton("Show older spending", { shown += PAGE }, Modifier.padding(top = 14.dp))
-    }
+    QuietButton("Add monthly bill", { open("bill:new") })
 }
 
 private fun payment(from: Int, to: Int, amount: Long, after: Long) = buildJsonObject { put("from", from); put("to", to); put("amount", amount); put("after", after) }
@@ -181,8 +226,8 @@ fun PaymentEditor(onClose: () -> Unit) = Editor("Record payment", onClose) {
     var to by rememberSaveable { mutableIntStateOf(suggested?.to ?: house.active.firstOrNull { it.id != house.me.id }?.id ?: house.me.id) }
     var amount by rememberSaveable { mutableStateOf("") }
     val owing = house.balances.filter { it.amount != 0L }.map { it.memberId }
-    MemberChoice("Who paid?", from, { from = it }, owing)
-    MemberChoice("Who did they pay?", to, { to = it }, owing)
+    MemberChoice("Who paid?", from, { from = it }, include = owing)
+    MemberChoice("Who did they pay?", to, { to = it }, include = owing)
     MoneyField("Amount", amount, { amount = it })
     ErrorNote(task.error)
     MainButton("Record payment", { task.run { act("POST", "/payments", payment(from, to, readMoney(amount, house.currency), after)); onClose() } }, enabled = !task.busy)
@@ -190,9 +235,9 @@ fun PaymentEditor(onClose: () -> Unit) = Editor("Record payment", onClose) {
 
 private enum class Kind { EQUAL, PERCENT, EXACT }
 
-/** The "How is it split?" part of a form, starting from the shares it already has. Returns what reads it back. */
+/** The "How is it split?" part of a form, next to [payer] and starting from the shares it already has. Returns what reads it back. */
 @Composable
-private fun splitFields(amount: String, shares: List<Share>?, start: Kind, include: Collection<Int> = emptyList(), percentages: List<Share>? = null): () -> Split {
+private fun splitFields(amount: String, shares: List<Share>?, start: Kind, include: Collection<Int> = emptyList(), percentages: List<Share>? = null, payer: @Composable (Modifier) -> Unit): () -> Split {
     val house = LocalHouse.current
     val currency = house.currency
     val people = people(include)
@@ -202,15 +247,26 @@ private fun splitFields(amount: String, shares: List<Share>?, start: Kind, inclu
     var percents by rememberSaveable { mutableStateOf(people.associate { m -> m.id to (percentages?.of(m.id) ?: 0L) }) }
     val each = people.map { Share(it.id, percents[it.id] ?: 0) }
     val total = parseMoney(amount, currency)
-    Choice("How is it split?", kind, listOfNotNull(Kind.EQUAL to "Equally", if (percentages != null) Kind.PERCENT to "By percentage" else null, Kind.EXACT to "By exact amounts"), { kind = it })
+    var choosing by rememberSaveable { mutableStateOf(equally.toSet() != house.active.map { it.id }.toSet()) }
+    SideBySide(payer) { Choice("How is it split?", kind, listOfNotNull(Kind.EQUAL to "Equally", if (percentages != null) Kind.PERCENT to "Percentage" else null, Kind.EXACT to "Amounts"), { kind = it }, it) }
     when (kind) {
-        Kind.EQUAL -> Column {
+        Kind.EQUAL -> if (!choosing) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            Text("Between everyone", Modifier.weight(1f))
+            TextAction("Change", { choosing = true }, Modifier.semantics { contentDescription = "Change who shares this" })
+        } else Column {
             Text("Between")
             people.forEach { m -> CheckRow(m.id in equally, { on -> equally = if (on) equally + m.id else equally - m.id }) { Person(m) } }
         }
         Kind.PERCENT -> PercentSliders(each, { next -> percents = next.associate { it.memberId to it.amount } }, total)
         Kind.EXACT -> {
-            people.forEach { m -> MoneyField(m.name, exactly[m.id].orEmpty(), { exactly = exactly + (m.id to it) }) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                people.forEach { m ->
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                        Person(m, Modifier.weight(1f))
+                        MoneyField(m.name, exactly[m.id].orEmpty(), { exactly = exactly + (m.id to it) }, Modifier.width(150.dp), titled = false)
+                    }
+                }
+            }
             val entered = people.mapNotNull { m -> exactly[m.id]?.takeIf { it.isNotBlank() } }.map { parseMoney(it, currency) }
             if (total != null && null !in entered) {
                 val left = total - entered.sumOf { it!! }
@@ -229,7 +285,7 @@ private fun splitFields(amount: String, shares: List<Share>?, start: Kind, inclu
 
 /** One slider each, always adding up to 100%: moving one moves the rest. */
 @Composable
-private fun PercentSliders(value: List<Share>, onChange: (List<Share>) -> Unit, total: Long?) = Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun PercentSliders(value: List<Share>, onChange: (List<Share>) -> Unit, total: Long?) = Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     val house = LocalHouse.current
     var locked by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     // Where everyone was before this person's slider moved, so sliding to 100% and back restores the others.
@@ -240,28 +296,32 @@ private fun PercentSliders(value: List<Share>, onChange: (List<Share>) -> Unit, 
         val from = start?.takeIf { it.first == id }?.second ?: value.also { start = id to it }
         onChange(rebalance(from, id, percent, locked))
     }
-    Text("Each person's percentage")
     value.forEach { (id, amount) ->
         val m = house.member(id)
         val isLocked = id in locked
         val stuck = isLocked || value.all { it.memberId == id || it.memberId in locked }
         Column {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(m.name, style = Strong); Text(each.of(id)?.let(house::cash).orEmpty()) }
-            Slider(
-                amount / 100f, { draft = null; move(id, it.roundToLong() * 100) }, Modifier.fillMaxWidth().semantics { contentDescription = "${m.name}, slider"; stateDescription = "${percentInput(amount)}%" }, !stuck, 0f..100f,
-                colors = SliderDefaults.colors(thumbColor = thread(m.color), activeTrackColor = thread(m.color), inactiveTrackColor = Seam, disabledThumbColor = thread(m.color).copy(alpha = .6f), disabledActiveTrackColor = thread(m.color).copy(alpha = .6f), disabledInactiveTrackColor = Seam.copy(alpha = .6f)),
-            )
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(m.name, style = Strong)
+                    each.of(id)?.let { Text(house.cash(it), style = Small) }
+                }
                 Field("${m.name}, percent", draft?.takeIf { it.first == id }?.second ?: percentInput(amount), { text ->
                     val percent = parseDecimal(text, 2)
                     // Too much is cut down to what the locks leave, so show that instead of what was typed.
                     draft = if (percent != null && percent > roomFor(value, id, locked)) null else id to text
                     if (percent != null) move(id, percent)
-                }, Modifier.widthIn(max = 200.dp).weight(1f, false), keyboard = KeyboardType.Decimal, max = 6, enabled = !stuck)
-                val lock = { locked = if (isLocked) locked - id else locked + id; start = null }
-                val about = Modifier.semantics { contentDescription = "Lock ${m.name}"; stateDescription = if (isLocked) "On" else "Off" }.padding(bottom = 4.dp)
-                if (isLocked) MainButton("Lock", lock, about) else QuietButton("Lock", lock, about)
+                }, Modifier.width(112.dp), keyboard = KeyboardType.Decimal, max = 6, enabled = !stuck, titled = false, suffix = "%")
+                IconAction(
+                    if (isLocked) Glyph.LOCKED else Glyph.UNLOCKED, "Lock ${m.name}", { locked = if (isLocked) locked - id else locked + id; start = null },
+                    Modifier.semantics { stateDescription = if (isLocked) "On" else "Off" }, color = if (isLocked) Linen else Faded,
+                )
             }
+            val colors = SliderDefaults.colors(thumbColor = thread(m.color), activeTrackColor = thread(m.color), inactiveTrackColor = Seam, disabledThumbColor = thread(m.color).copy(alpha = .6f), disabledActiveTrackColor = thread(m.color).copy(alpha = .6f), disabledInactiveTrackColor = Seam.copy(alpha = .6f))
+            Slider(
+                amount / 100f, { draft = null; move(id, it.roundToLong() * 100) }, Modifier.fillMaxWidth().semantics { contentDescription = "${m.name}, slider"; stateDescription = "${percentInput(amount)}%" }, !stuck, valueRange = 0f..100f,
+                colors = colors,
+            )
         }
     }
 }
@@ -316,17 +376,15 @@ fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
         if (image != null) Image(image, "Receipt. Tap to change its size.", Modifier.fillMaxWidth().heightIn(max = if (full) 4000.dp else 220.dp).clickable(role = Role.Button) { full = !full }, contentScale = ContentScale.Fit)
         Actions {
             PhotoButtons(if (scan.busy) "Reading receipt…" else if (image != null) "Scan another" else "Scan receipt", !scan.busy) { scanPhoto(it) }
-            if ((image != null || (expense?.hasReceipt == true && !removed)) && !scan.busy) QuietButton("Remove photo", { receipt = null; removed = true; found = "" })
+            if ((image != null || (expense?.hasReceipt == true && !removed)) && !scan.busy) TextAction("Remove photo", { receipt = null; removed = true; found = "" })
         }
         if (found.isNotEmpty()) StatusNote(found)
         ErrorNote(scan.error)
         Field("What was it for?", description, { description = it }, placeholder = "Weekly shop", max = 80)
-        MoneyField("Amount", amount, { amount = it })
-        DateField("Date", date, { date = it })
+        SideBySide({ MoneyField("Amount", amount, { amount = it }, it) }) { DateField("Date", date, { date = it }, it) }
         val involved = expense?.let { listOf(it.payerId) + sharers }.orEmpty()
-        MemberChoice("Who paid?", payerId, { payerId = it }, involved)
-        val split = splitFields(amount, expense?.shares, if (isEqual) Kind.EQUAL else Kind.EXACT, involved)
-        Field("Note (optional)", note, { note = it }, max = 500, lines = 2)
+        val split = splitFields(amount, expense?.shares, if (isEqual) Kind.EQUAL else Kind.EXACT, involved) { MemberChoice("Who paid?", payerId, { payerId = it }, it, involved) }
+        OptionalNote(note) { note = it }
         ErrorNote(task.error)
         MainButton(if (expense != null) "Save expense" else "Add expense", {
             task.run {
@@ -356,11 +414,9 @@ fun BillEditor(bill: Bill?, onClose: () -> Unit) = Editor(if (bill != null) "Edi
     val start = bill?.split
     val percentages = start?.percentages ?: start?.exactly?.let { apportion(ALL, it) } ?: splitEqually(ALL, start?.equally ?: house.active.map { it.id }, payerId)
     Field("Bill", description, { description = it }, placeholder = "Broadband", max = 80)
-    MoneyField("Amount", amount, { amount = it })
-    Choice("Day of the month", day, (1..31).map { it to "$it" }, { day = it }, hint = if (day > 28) "In shorter months it's added on the last day." else "")
-    MemberChoice("Who pays it?", payerId, { payerId = it })
-    val split = splitFields(amount, bill?.let { shareOut(it.split, it.amount, it.payerId) }, when { start?.percentages != null -> Kind.PERCENT; start?.exactly != null -> Kind.EXACT; else -> Kind.EQUAL }, percentages = percentages)
-    Field("Note (optional)", note, { note = it }, max = 500, lines = 2)
+    SideBySide({ MoneyField("Amount", amount, { amount = it }, it) }) { Choice("Due on day", day, (1..31).map { d -> d to "$d" }, { d -> day = d }, it, hint = if (day > 28) "In shorter months it's added on the last day." else "") }
+    val split = splitFields(amount, bill?.let { shareOut(it.split, it.amount, it.payerId) }, when { start?.percentages != null -> Kind.PERCENT; start?.exactly != null -> Kind.EXACT; else -> Kind.EQUAL }, percentages = percentages) { MemberChoice("Who pays it?", payerId, { payerId = it }, it) }
+    OptionalNote(note) { note = it }
     ErrorNote(task.error)
     MainButton(if (bill != null) "Save bill" else "Add bill", {
         task.run {

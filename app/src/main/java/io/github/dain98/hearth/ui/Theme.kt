@@ -32,7 +32,7 @@ val Body = style(18, 26)
 val Small = style(16, 22).copy(color = Faded)
 val Strong = style(18, 24, FontWeight.SemiBold)
 val Heading = style(22, 28, FontWeight.SemiBold)
-val Headline = style(32, 36, FontWeight.SemiBold)
+val Headline = style(28, 34, FontWeight.SemiBold)
 
 @Composable
 fun HearthTheme(content: @Composable () -> Unit) = MaterialTheme(

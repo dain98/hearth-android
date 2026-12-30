@@ -5,9 +5,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.dain98.hearth.core.Supply
 import io.github.dain98.hearth.core.listOfNames
@@ -39,18 +42,32 @@ fun SuppliesPage(open: (String) -> Unit) {
     val none = house.supplies.isEmpty()
     Title(if (none) "What do you keep running out of?" else if (needed.isNotEmpty()) "Buy ${listOfNames(needed.map { it.name.lowercase() })}" else "Nothing to buy right now", style = Headline)
     if (none) Text("Add things the house shares, like toilet roll. Hearth estimates when each will run out.")
-    if (none) MainButton("Add item", { open("supply:new") }) else QuietButton("Add item", { open("supply:new") })
-    ErrorNote(task.error)
-    house.supplies.forEach { s ->
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = "Edit ${s.name}", role = Role.Button) { open("supply:${s.id}") }, Alignment.CenterStart) { Text(s.name, style = Strong) }
-            Box(Modifier.fillMaxWidth().height(18.dp).background(Fold)) { Box(Modifier.fillMaxWidth((s.daysLeft.toFloat() / s.lastsDays).coerceIn(0f, 1f)).height(18.dp).background(Faded)) }
-            Text(status(s))
-            Actions {
-                if (!s.out) QuietButton("It's run out", { task.run { act("POST", "/supplies/${s.id}/out") } }, enabled = !task.busy)
-                if (s.needed) MainButton("Bought it", { open("bought:${s.id}") }) else QuietButton("Bought it", { open("bought:${s.id}") })
+    if (none) MainButton("Add item", { open("supply:new") })
+    var picked by rememberSaveable { mutableStateOf<Int?>(null) }
+    Column {
+        house.supplies.sortedByDescending { it.needed }.forEach { s ->
+            Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { picked = s.id }.padding(vertical = 12.dp), Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.name, style = Strong)
+                        Text(status(s), style = Small)
+                    }
+                    if (s.needed) MainButton("Bought it", { open("bought:${s.id}") }, Modifier.semantics { contentDescription = "Bought ${s.name}" })
+                }
+                Box(Modifier.fillMaxWidth().height(6.dp).background(Fold)) { Box(Modifier.fillMaxWidth((s.daysLeft.toFloat() / s.lastsDays).coerceIn(0f, 1f)).height(6.dp).background(Faded)) }
             }
-            Box(Modifier.fillMaxWidth().height(2.dp).background(Fold))
+        }
+    }
+    house.supplies.find { it.id == picked }?.let { s ->
+        val close = { picked = null }
+        Sheet(s.name, close) {
+            Text("${status(s)}. It usually lasts ${s.lastsDays} days.")
+            Actions {
+                MainButton("Bought it", { close(); open("bought:${s.id}") })
+                if (!s.out) QuietButton("It's run out", { task.run { act("POST", "/supplies/${s.id}/out"); close() } }, enabled = !task.busy)
+            }
+            ErrorNote(task.error)
+            TextAction("Edit item", { close(); open("supply:${s.id}") })
         }
     }
 }

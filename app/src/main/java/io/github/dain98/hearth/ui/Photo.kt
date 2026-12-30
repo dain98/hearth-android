@@ -103,21 +103,28 @@ fun joinRows(lines: List<Line>): String {
     return rows.joinToString("\n") { row -> row.sortedBy(::along).joinToString(" ") { it.text } }
 }
 
-/** Offers the camera or the phone's photos. Neither needs a permission. */
+class PhotoSource(val camera: () -> Unit, val gallery: () -> Unit)
+
+/** The camera and the phone's photos. Neither needs a permission. */
 @Composable
-fun PhotoButtons(label: String, enabled: Boolean = true, onPick: (Uri) -> Unit) {
+fun rememberPhotoSource(onPick: (Uri) -> Unit): PhotoSource {
     val context = LocalContext.current
     var taking by rememberSaveable { mutableStateOf<String?>(null) }
-    var asking by rememberSaveable { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(PickVisualMedia()) { it?.let(onPick) }
     val take = rememberLauncherForActivityResult(TakePicture()) { ok -> taking?.takeIf { ok }?.let { onPick(it.toUri()) } }
-    if (!asking || !enabled) return QuietButton(label, { asking = true }, enabled = enabled)
-    QuietButton("Take photo", {
-        asking = false
+    return PhotoSource({
         val folder = File(context.cacheDir, "photos").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.photos", File(folder, "${System.currentTimeMillis()}.jpg"))
         taking = uri.toString()
         try { take.launch(uri) } catch (_: ActivityNotFoundException) { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
-    })
-    QuietButton("Choose photo", { asking = false; pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) })
+    }, { pick.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) })
+}
+
+@Composable
+fun PhotoButtons(label: String, enabled: Boolean = true, onPick: (Uri) -> Unit) {
+    val source = rememberPhotoSource(onPick)
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (!asking || !enabled) return TextAction(label, { asking = true }, enabled = enabled)
+    QuietButton("Take photo", { asking = false; source.camera() })
+    QuietButton("Choose photo", { asking = false; source.gallery() })
 }

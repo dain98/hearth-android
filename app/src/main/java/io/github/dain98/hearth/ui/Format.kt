@@ -19,6 +19,7 @@ private fun format(skeleton: String, date: String): String {
     return LocalDate.parse(date).format(DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, skeleton), locale))
 }
 fun dayMonth(date: String) = format("dMMM", date)
+fun dayOnly(date: String) = format("d", date)
 fun weekday(date: String) = format("EEEE", date)
 fun weekdayDate(date: String) = format("EEEdMMM", date)
 fun fullDate(date: String) = format("dMMMyyyy", date)

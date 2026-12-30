@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -42,12 +43,16 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -63,6 +68,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -74,10 +80,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -142,6 +150,59 @@ fun QuietButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifie
     colors = ButtonDefaults.buttonColors(Color.Transparent, Linen, Color.Transparent, Linen.copy(alpha = .5f)), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
 ) { Text(label, style = Strong) }
 
+/** For anything that isn't the main thing to do here. */
+@Composable
+fun TextAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) =
+    Box(modifier.heightIn(min = 48.dp).clickable(enabled, role = Role.Button, onClick = onClick), Alignment.CenterStart) {
+        Text(label, color = Linen.copy(alpha = if (enabled) 1f else .5f), style = Strong.copy(textDecoration = TextDecoration.Underline))
+    }
+
+/** Simple line drawings on a square of 24, as points joined up in turn. */
+enum class Glyph(vararg val lines: List<Pair<Float, Float>>) {
+    CLOSE(listOf(6f to 6f, 18f to 18f), listOf(18f to 6f, 6f to 18f)),
+    PLUS(listOf(12f to 5f, 12f to 19f), listOf(5f to 12f, 19f to 12f)),
+    BACK(listOf(15f to 5f, 8f to 12f, 15f to 19f)),
+    NEXT(listOf(9f to 5f, 16f to 12f, 9f to 19f)),
+    EDIT(listOf(5f to 19f, 6f to 15f, 16f to 5f, 19f to 8f, 9f to 18f, 5f to 19f)),
+    LOCKED(listOf(6f to 11f, 18f to 11f, 18f to 20f, 6f to 20f, 6f to 11f), listOf(8.5f to 11f, 8.5f to 6f, 10f to 4f, 14f to 4f, 15.5f to 6f, 15.5f to 11f)),
+    UNLOCKED(listOf(6f to 11f, 18f to 11f, 18f to 20f, 6f to 20f, 6f to 11f), listOf(8.5f to 11f, 8.5f to 6f, 10f to 4f, 14f to 4f, 15.5f to 6f)),
+}
+
+@Composable
+fun Drawing(glyph: Glyph, color: Color) = Box(Modifier.size(24.dp).drawBehind {
+    fun at(p: Pair<Float, Float>) = Offset(p.first.dp.toPx(), p.second.dp.toPx())
+    glyph.lines.forEach { line -> line.zipWithNext { a, b -> drawLine(color, at(a), at(b), 2.dp.toPx(), StrokeCap.Round) } }
+})
+
+@Composable
+fun IconAction(glyph: Glyph, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, color: Color = Linen) =
+    Box(modifier.size(48.dp).clickable(enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label }, Alignment.Center) { Drawing(glyph, color.copy(alpha = if (enabled) 1f else .3f)) }
+
+/** Two short fields next to each other. */
+@Composable
+fun SideBySide(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) =
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.Top) { first(Modifier.weight(1f)); second(Modifier.weight(1f)) }
+
+/** A few actions on one thing, over the page it's on. */
+@Composable
+fun Sheet(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
+    onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), shape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp),
+    containerColor = Fold, contentColor = Linen, dragHandle = null,
+) {
+    Column(Modifier.fillMaxWidth().semantics { paneTitle = title }.verticalScroll(rememberScrollState()).padding(18.dp, 22.dp, 18.dp, 22.dp), Arrangement.spacedBy(14.dp)) {
+        Title(title)
+        content()
+    }
+}
+
+/** A row that opens something. */
+@Composable
+fun NavRow(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, seam: Color = Fold, content: @Composable () -> Unit = { Text(label) }) =
+    ListRow(modifier, if (enabled) onClick else null, seam) {
+        Box(Modifier.weight(1f)) { content() }
+        Drawing(Glyph.NEXT, Faded)
+    }
+
 @Composable
 fun Actions(modifier: Modifier = Modifier, content: @Composable FlowRowScope.() -> Unit) =
     FlowRow(modifier, Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically, content = content)
@@ -166,24 +227,34 @@ fun StatusNote(text: String) = Text(text, Modifier.semantics { liveRegion = Live
 fun Field(
     label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "", placeholder: String = "", max: Int = 200,
     keyboard: KeyboardType = KeyboardType.Text, caps: KeyboardCapitalization = KeyboardCapitalization.Sentences, lines: Int = 1, enabled: Boolean = true, content: androidx.compose.ui.autofill.ContentType? = null,
+    titled: Boolean = true, suffix: String = "", onGo: (() -> Unit)? = null,
 ) = Column(modifier.fillMaxWidth(), Arrangement.spacedBy(5.dp)) {
     val secret = keyboard == KeyboardType.Password
-    Text(label, Modifier.clearAndSetSemantics {})
+    if (titled) Text(label, Modifier.clearAndSetSemantics {})
     OutlinedTextField(
         value, { if (it.length <= max) onChange(it) else onChange(it.take(max)) },
         Modifier.fillMaxWidth().semantics { contentDescription = label; content?.let { this[androidx.compose.ui.semantics.SemanticsProperties.ContentType] = it } },
         enabled = enabled, textStyle = Body, shape = Corner, singleLine = lines == 1, minLines = lines, maxLines = if (lines == 1) 1 else 14,
         placeholder = if (placeholder.isEmpty()) null else ({ Text(placeholder, color = Faded.copy(alpha = .75f)) }),
+        suffix = if (suffix.isEmpty()) null else ({ Text(suffix, color = Faded) }),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(capitalization = if (secret || keyboard != KeyboardType.Text) KeyboardCapitalization.None else caps, keyboardType = keyboard, autoCorrectEnabled = caps != KeyboardCapitalization.None && !secret),
+        keyboardActions = KeyboardActions(onGo = { onGo?.invoke() }),
+        keyboardOptions = KeyboardOptions(capitalization = if (secret || keyboard != KeyboardType.Text) KeyboardCapitalization.None else caps, keyboardType = keyboard, autoCorrectEnabled = caps != KeyboardCapitalization.None && !secret, imeAction = if (onGo != null) ImeAction.Go else ImeAction.Default),
         colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Seam, focusedBorderColor = Linen, cursorColor = Linen, disabledTextColor = Linen.copy(alpha = .5f)),
     )
     if (hint.isNotEmpty()) Text(hint, style = Small)
 }
 
 @Composable
-fun MoneyField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "") =
-    Field("$label (${LocalHouse.current.currency})", value, onChange, modifier, hint, keyboard = KeyboardType.Decimal, max = 16)
+fun MoneyField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, hint: String = "", titled: Boolean = true) =
+    Field("$label (${LocalHouse.current.currency})", value, onChange, modifier, hint, keyboard = KeyboardType.Decimal, max = 16, titled = titled)
+
+/** Stays out of the way until someone wants one. */
+@Composable
+fun OptionalNote(note: String, onChange: (String) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(note.isNotEmpty()) }
+    if (open) Field("Note", note, onChange, max = 500, lines = 2) else TextAction("Add a note", { open = true })
+}
 
 /** A closed list. Long ones can be searched. */
 @Composable
@@ -249,6 +320,13 @@ fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, content: @Composable
     }
 
 @Composable
+fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch, onValueChange = onChange), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(on, null, colors = SwitchDefaults.colors(Cloth, Linen, Linen, Faded, Cloth, Seam))
+    }
+
+@Composable
 fun avatarOf(avatar: String?) = remember(avatar) {
     avatar?.let { runCatching { Base64.decode(it, Base64.DEFAULT).let { b -> BitmapFactory.decodeByteArray(b, 0, b.size) }?.asImageBitmap() }.getOrNull() }
 }
@@ -272,9 +350,9 @@ fun Person(member: Member, modifier: Modifier = Modifier) = Row(modifier, Arrang
 fun people(include: Collection<Int> = emptyList()) = LocalHouse.current.members.filter { it.active || it.id in include }
 
 @Composable
-fun MemberChoice(label: String, value: Int, onChange: (Int) -> Unit, include: Collection<Int> = emptyList()) {
+fun MemberChoice(label: String, value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier, include: Collection<Int> = emptyList()) {
     val me = LocalHouse.current.me.id
-    Choice(label, value, people(include).map { it.id to if (it.id == me) "${it.name} (you)" else it.name }, onChange)
+    Choice(label, value, people(include).map { it.id to if (it.id == me) "${it.name} (you)" else it.name }, onChange, modifier)
 }
 
 /** A full-screen form. Back closes it. */
@@ -283,9 +361,9 @@ fun Editor(title: String, onClose: () -> Unit, content: @Composable ColumnScope.
     BackHandler(onBack = onClose)
     Surface(Modifier.fillMaxSize().semantics { paneTitle = title }, color = Cloth) {
         Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(18.dp, 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(18.dp, 8.dp, 6.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Title(title, Modifier.weight(1f))
-                QuietButton("Close", onClose)
+                IconAction(Glyph.CLOSE, "Close", onClose)
             }
             Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(18.dp, 8.dp, 18.dp, 40.dp), Arrangement.spacedBy(18.dp), content = content)
         }
@@ -297,8 +375,8 @@ fun Editor(title: String, onClose: () -> Unit, content: @Composable ColumnScope.
 fun Remove(label: String, confirm: String, path: String, onDone: () -> Unit = {}) {
     var asking by rememberSaveable { mutableStateOf(false) }
     val task = rememberTask()
-    if (!asking) return QuietButton(label, { asking = true })
-    Column(Modifier.fillMaxWidth().background(Fold).padding(14.dp), Arrangement.spacedBy(12.dp)) {
+    if (!asking) return TextAction(label, { asking = true })
+    Column(Modifier.fillMaxWidth().border(2.dp, Seam, Corner).padding(14.dp), Arrangement.spacedBy(12.dp)) {
         Text(confirm)
         Actions {
             QuietButton(label, { task.run { act("DELETE", path); onDone() } }, enabled = !task.busy, border = Linen)
@@ -310,9 +388,9 @@ fun Remove(label: String, confirm: String, path: String, onDone: () -> Unit = {}
 
 /** A list row with a seam under it. */
 @Composable
-fun ListRow(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) = Column {
+fun ListRow(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, seam: Color = Fold, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) = Column {
     Row(modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(vertical = 12.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically, content)
-    Box(Modifier.fillMaxWidth().height(2.dp).background(Fold))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(seam))
 }
 
 @Composable
