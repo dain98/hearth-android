@@ -84,7 +84,7 @@ fun HousePage(open: (String) -> Unit) {
                 }
             }
         }
-        TextAction("Invite housemate", { makeLink("/invites", "Send this to your new housemate.") }, Modifier.padding(top = 4.dp), !task.busy)
+        if (house.myself.isHost) TextAction("Invite housemate", { makeLink("/invites", "Send this to your new housemate.") }, Modifier.padding(top = 4.dp), !task.busy)
         ErrorNote(task.error)
     }
     house.active.find { it.id == picked }?.let { m ->
