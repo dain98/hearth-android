@@ -153,8 +153,10 @@ private fun SettleSheet(t: Transfer, after: Long, onClose: () -> Unit) {
     val task = rememberTask()
     var zelle by rememberSaveable { mutableStateOf(false) }
     val payee = house.member(t.to)
+    val current = t in house.transfers
     Sheet("${paying(house, t)} ${house.cash(t.amount)}", onClose) {
-        if (t.from == house.me.id) {
+        if (!current) StatusNote("This has changed since you opened it. Only mark it as paid if ${house.cash(t.amount)} was already sent.")
+        else if (t.from == house.me.id) {
             Actions {
                 payOptions(payee.paypal, payee.venmo, payee.zelle, t.amount, house.currency, "Settling up on Hearth").forEach { o ->
                     MainButton(o.service, {
