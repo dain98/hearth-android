@@ -153,7 +153,9 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     val context = LocalContext.current
     val task = rememberTask()
     val photo = rememberTask()
-    var name by rememberSaveable { mutableStateOf(me.name) }
+    // Only sent once edited, or saving something else on an old screen would undo a newer name.
+    var newName by rememberSaveable { mutableStateOf<String?>(null) }
+    val name = newName ?: me.name
     var color by rememberSaveable { mutableStateOf(me.color) }
     var avatar by rememberSaveable { mutableStateOf(me.avatar) }
     var paypal by rememberSaveable { mutableStateOf(me.paypal.orEmpty()) }
@@ -164,7 +166,7 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     var newPassword by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     val none = KeyboardCapitalization.None
-    Field("Your name", name, { name = it }, hint = "You sign in with this too.", max = 24, caps = KeyboardCapitalization.Words)
+    Field("Your name", name, { newName = it }, hint = "You sign in with this too.", max = 24, caps = KeyboardCapitalization.Words)
     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Avatar(name.trim().ifEmpty { me.name }, color, avatar, size = 72)
         Text("Your photo shows beside your name, so housemates can tell turns apart.", Modifier.weight(1f), style = Small)
@@ -189,7 +191,8 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     MainButton("Save your settings", {
         task.run {
             act("PUT", "/me", buildJsonObject {
-                put("name", need(name, "Your name")); put("color", color); put("ntfyTopic", topic); put("paypal", paypal); put("venmo", venmo); put("zelle", zelle)
+                if (newName != null) put("name", need(name, "Your name"))
+                put("color", color); put("ntfyTopic", topic); put("paypal", paypal); put("venmo", venmo); put("zelle", zelle)
                 if (avatar != me.avatar) put("avatar", avatar)
                 if (newPassword.isNotEmpty()) { put("newPassword", newPassword); put("currentPassword", currentPassword) }
             })

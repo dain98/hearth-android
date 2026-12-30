@@ -77,9 +77,9 @@ private const val PAGE = 50
 fun MoneyPage(open: (String) -> Unit) {
     val house = LocalHouse.current
     var shown by rememberSaveable { mutableIntStateOf(PAGE) }
-    // Who's paying whom in the open sheet, or none.
-    var from by rememberSaveable { mutableIntStateOf(0) }
-    var to by rememberSaveable { mutableIntStateOf(0) }
+    // The payment in the open sheet: from, to, amount and the ledger then. It's kept as it was when opened, because
+    // the house refreshes underneath, and someone may already have sent this amount.
+    var settling by rememberSaveable { mutableStateOf<List<Long>?>(null) }
     val balance = house.balances.firstOrNull { it.memberId == house.me.id }?.amount ?: 0
     Title(
         when {
@@ -91,7 +91,7 @@ fun MoneyPage(open: (String) -> Unit) {
     )
     Column {
         house.transfers.sortedByDescending { it.from == house.me.id }.forEach { t ->
-            val show = { from = t.from; to = t.to }
+            val show = { settling = listOf(t.from.toLong(), t.to.toLong(), t.amount, house.ledger) }
             ListRow(onClick = show) {
                 Column(Modifier.weight(1f)) {
                     Text(paying(house, t))
@@ -115,7 +115,7 @@ fun MoneyPage(open: (String) -> Unit) {
             }
         }
     }
-    house.transfers.find { it.from == from && it.to == to }?.let { t -> SettleSheet(t) { from = 0; to = 0 } }
+    settling?.let { (from, to, amount, after) -> SettleSheet(Transfer(from.toInt(), to.toInt(), amount), after) { settling = null } }
 
     Column {
         Title("Spending")
@@ -147,7 +147,7 @@ private fun paying(house: House, t: Transfer) = "${house.nameOf(t.from)} ${if (t
 
 /** Ways to pay, for whoever owes it, and marking it as paid. */
 @Composable
-private fun SettleSheet(t: Transfer, onClose: () -> Unit) {
+private fun SettleSheet(t: Transfer, after: Long, onClose: () -> Unit) {
     val house = LocalHouse.current
     val context = LocalContext.current
     val task = rememberTask()
@@ -169,7 +169,7 @@ private fun SettleSheet(t: Transfer, onClose: () -> Unit) {
             }
             if (payee.paypal == null && payee.venmo == null && payee.zelle == null) Text("${payee.name} hasn't added PayPal, Venmo or Zelle yet.", style = Small)
         }
-        QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, house.ledger)); onClose() } }, enabled = !task.busy)
+        QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, after)); onClose() } }, enabled = !task.busy)
         ErrorNote(task.error)
     }
 }
