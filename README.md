@@ -36,4 +36,6 @@ Release builds are unsigned unless there's a `keystore.properties` in this folde
 
 The sign-in is kept in the app's private storage, isn't backed up, and is only sent to the address it came from. Receipt photos go only to your Hearth server, and on to its vision model if one is set up. Google's usage reporting in the text reader is removed.
 
-The typeface is [Zilla Slab](licenses/ZillaSlab-OFL.txt), with its digits changed by `tools/font.py`.
+## License
+
+[MIT](LICENSE). The typeface is Zilla Slab, with its digits changed by `tools/font.py`, and has [its own license](licenses/ZillaSlab-OFL.txt).
