@@ -99,6 +99,7 @@ import kotlinx.serialization.json.JsonElement
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.UUID
 
 val LocalHearth = compositionLocalOf<Hearth> { error("No Hearth") }
 val LocalHouse = compositionLocalOf<House> { error("No house") }
@@ -128,7 +129,18 @@ class Task(private val scope: CoroutineScope, private val hearth: Hearth) {
             }
         }
     }
-    suspend fun act(method: String, path: String, body: JsonElement? = null) = hearth.act(method, path, body)
+    suspend fun act(method: String, path: String, body: JsonElement? = null, revision: Long? = null, key: String? = null) =
+        hearth.act(method, path, body, revision, key)
+}
+
+/** One identity per form, including retries after a lost response or activity recreation. */
+@Composable
+fun rememberOperationKey() = rememberSaveable { UUID.randomUUID().toString() }
+
+@Composable
+fun rememberMembers(): List<Int> {
+    val house = LocalHouse.current
+    return rememberSaveable { house.active.map { it.id } }
 }
 
 @Composable
@@ -372,14 +384,14 @@ fun Editor(title: String, onClose: () -> Unit, content: @Composable ColumnScope.
 
 /** A delete button that asks once more in place. */
 @Composable
-fun Remove(label: String, confirm: String, path: String, onDone: () -> Unit = {}) {
+fun Remove(label: String, confirm: String, path: String, onDone: () -> Unit = {}, revision: Long? = null) {
     var asking by rememberSaveable { mutableStateOf(false) }
     val task = rememberTask()
     if (!asking) return TextAction(label, { asking = true })
     Column(Modifier.fillMaxWidth().border(2.dp, Seam, Corner).padding(14.dp), Arrangement.spacedBy(12.dp)) {
         Text(confirm)
         Actions {
-            QuietButton(label, { task.run { act("DELETE", path); onDone() } }, enabled = !task.busy, border = Linen)
+            QuietButton(label, { task.run { act("DELETE", path, revision = revision); onDone() } }, enabled = !task.busy, border = Linen)
             QuietButton("Keep it", { asking = false })
         }
         ErrorNote(task.error)

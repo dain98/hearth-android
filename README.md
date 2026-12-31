@@ -2,9 +2,9 @@
 
 The Android app for [Hearth](https://github.com/dain98/hearth), a self-hosted app for people who share a home. It does what the web app does: chores, money, supplies, notes and house settings. It also has:
 
-- **Receipts from the camera, your photos, or another app's Share menu**, read on the phone unless the house uses a vision model.
+- **Receipts from the camera, your photos, or another app's Share menu.** If your house uses a vision model, choose whether to send each photo or read it only on this phone.
 - **Daily reminders** without ntfy. Turn them on under House.
-- **The last version of the house when you're offline.** You can read it, but changes need a connection.
+- **The last version of the house when you're offline.** Payment handles and reminder addresses stay out of the saved copy. Changes and loading older spending need a connection.
 
 ## Install it
 
@@ -13,6 +13,8 @@ The Android app for [Hearth](https://github.com/dain98/hearth), a self-hosted ap
 3. Enter the address you open Hearth at, or paste an invite link.
 
 It needs Android 8 or newer and a Hearth server the phone can reach.
+
+You can update the phone before the server. On servers with [the new spending and editing safeguards](https://github.com/dain98/hearth/pull/16), reopen an item if someone changed it while you were editing. If a purchase or payment loses its reply, retry in the same form so it counts only once. On older servers, check Money first. Use **Show older spending** to see past the newest 50 entries.
 
 To update, install the newer file over the old one. [Obtainium](https://obtainium.imranr.dev) can do that for you: add this repo's address to it.
 
@@ -31,10 +33,10 @@ Release builds are unsigned unless there's a `keystore.properties` in this folde
 ## How it works
 
 - `core` has the rules that must match the server: splits, percentages, schedules, receipts. Its tests are the same cases as `test/shared.test.ts` in the server's repo. Change both together.
-- `data` has the connection. The server answers every change with the whole house, so `Hearth.kt` keeps one copy and replaces it. Changes are sent at most once, even if the connection drops.
+- `data` has the connection. `Hearth.kt` keeps the latest house and loads older spending on request. It never automatically resends changes if the connection drops.
 - `ui` has the screens.
 
-The sign-in is kept in the app's private storage, isn't backed up, and is only sent to the address it came from. Receipt photos go only to your Hearth server, and on to its vision model if one is set up. Google's usage reporting in the text reader is removed.
+The sign-in is kept in the app's private storage, isn't backed up, and is only sent to the address it came from. Reading on this device only doesn't upload the chosen photo. Saving an attached photo shares it with the house, and servers with History keep it there after deletion. Google's usage reporting in the text reader is removed.
 
 ## License
 

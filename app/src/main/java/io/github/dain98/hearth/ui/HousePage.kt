@@ -34,6 +34,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.dain98.hearth.data.Screen
 import io.github.dain98.hearth.HearthApp
 import io.github.dain98.hearth.core.LinkPath
 import io.github.dain98.hearth.core.ReceiptFacts
@@ -148,6 +150,11 @@ fun HouseEditor(onClose: () -> Unit) = Editor("House settings", onClose) {
 
 @Composable
 fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
+    val screen by LocalHearth.current.screen.collectAsStateWithLifecycle()
+    if ((screen as? Screen.Home)?.fromCache == true) {
+        StatusNote("Connect to Hearth to see and change your settings.")
+        return@Editor
+    }
     val house = LocalHouse.current
     val me = house.myself
     val context = LocalContext.current
@@ -158,10 +165,10 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     val name = newName ?: me.name
     var color by rememberSaveable { mutableStateOf(me.color) }
     var avatar by rememberSaveable { mutableStateOf(me.avatar) }
-    var paypal by rememberSaveable { mutableStateOf(me.paypal.orEmpty()) }
-    var venmo by rememberSaveable { mutableStateOf(me.venmo.orEmpty()) }
-    var zelle by rememberSaveable { mutableStateOf(me.zelle.orEmpty()) }
-    var topic by rememberSaveable { mutableStateOf(house.me.ntfyTopic.orEmpty()) }
+    var paypal by remember { mutableStateOf<String?>(null) }
+    var venmo by remember { mutableStateOf<String?>(null) }
+    var zelle by remember { mutableStateOf<String?>(null) }
+    var topic by remember { mutableStateOf<String?>(null) }
     // Not saved when the app is put away, because that would write a password to storage.
     var newPassword by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
@@ -179,11 +186,11 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
     ColorPicker(color, house.active.filter { it.id != me.id }.map { it.color }) { color = it }
     Title("How you get paid")
     Text("Housemates who owe you see these under Money." + if (house.currency != "USD") " Venmo and Zelle only show when the house uses US dollars." else "", style = Small)
-    Field("PayPal.Me name", paypal, { paypal = it }, hint = "The part after paypal.me/", max = 100, caps = none)
-    Field("Venmo username", venmo, { venmo = it }, max = 100, caps = none)
-    Field("Zelle email or US phone", zelle, { zelle = it }, max = 100, caps = none)
+    Field("PayPal.Me name", paypal ?: me.paypal.orEmpty(), { paypal = it }, hint = "The part after paypal.me/", max = 100, caps = none)
+    Field("Venmo username", venmo ?: me.venmo.orEmpty(), { venmo = it }, max = 100, caps = none)
+    Field("Zelle email or US phone", zelle ?: me.zelle.orEmpty(), { zelle = it }, max = 100, caps = none)
     Title("Reminders by ntfy")
-    Field("Topic", topic, { topic = it }, hint = "The topic you follow on ${house.ntfyServer.substringAfter("://")} in the ntfy app. Leave it empty if you use this app's own reminders.", max = 64, caps = none)
+    Field("Topic", topic ?: house.me.ntfyTopic.orEmpty(), { topic = it }, hint = "The topic you follow on ${house.ntfyServer.substringAfter("://")} in the ntfy app. Leave it empty if you use this app's own reminders.", max = 64, caps = none)
     Title("Password")
     Field("New password", newPassword, { newPassword = it }, hint = "Leave empty to keep yours.", keyboard = KeyboardType.Password, content = ContentType.NewPassword)
     if (newPassword.isNotEmpty()) Field("Current password", currentPassword, { currentPassword = it }, keyboard = KeyboardType.Password, content = ContentType.Password)
@@ -192,7 +199,13 @@ fun MeEditor(onClose: () -> Unit) = Editor("You", onClose) {
         task.run {
             act("PUT", "/me", buildJsonObject {
                 if (newName != null) put("name", need(name, "Your name"))
-                put("color", color); put("ntfyTopic", topic); put("paypal", paypal); put("venmo", venmo); put("zelle", zelle)
+                // Older servers require these even on a name-only edit.
+                val full = house.version == null
+                if (full || color != me.color) put("color", color)
+                if (full || topic != null) put("ntfyTopic", topic ?: house.me.ntfyTopic.orEmpty())
+                if (full || paypal != null) put("paypal", paypal ?: me.paypal.orEmpty())
+                if (full || venmo != null) put("venmo", venmo ?: me.venmo.orEmpty())
+                if (full || zelle != null) put("zelle", zelle ?: me.zelle.orEmpty())
                 if (avatar != me.avatar) put("avatar", avatar)
                 if (newPassword.isNotEmpty()) { put("newPassword", newPassword); put("currentPassword", currentPassword) }
             })
@@ -265,9 +278,13 @@ fun VisionEditor(onClose: () -> Unit) = Editor("Receipt scanning", onClose) {
                 return@run
             }
             val body = kotlinx.serialization.json.JsonObject(access() + ("model" to kotlinx.serialization.json.JsonPrimitive(need(model, "The model's name"))))
-            act("PUT", "/house/vision", body)
+            val provider = act("PUT", "/house/vision", body).vision?.url ?: throw Problem("Check the saved service and try again.")
             apiKey = ""
-            val facts = withContext(Dispatchers.IO) { hearth.api!!.call<ReceiptFacts>("POST", "/receipts/read", buildJsonObject { put("image", sampleReceipt()); put("sample", true) }, patient = true) }
+            val facts = withContext(Dispatchers.IO) {
+                hearth.api!!.call<ReceiptFacts>("POST", "/receipts/read", buildJsonObject {
+                    put("image", sampleReceipt()); put("sample", true); put("provider", provider)
+                }, patient = true)
+            }
             if (facts.amount != 1073L) throw Problem("Saved, but the model misread a simple test receipt. Try one that's made for images.")
             result = "Saved. It read a test receipt correctly."
         }

@@ -101,7 +101,9 @@ private fun Main(hearth: Hearth, shared: Uri?, onTaken: () -> Unit) {
             Screen.Connect -> Connect()
             is Screen.Enter -> if (s.session.needsSetup) Setup(s) else Login(s)
             is Screen.Join -> { BackHandler { }; Join(s) }
-            is Screen.Home -> CompositionLocalProvider(LocalHouse provides s.house) { Home(s.house, s.offline, hearth, shared, onTaken) }
+            is Screen.Home -> key(s.house.me.id) {
+                CompositionLocalProvider(LocalHouse provides s.house) { Home(s.house, s.offline, hearth, shared, onTaken) }
+            }
         }
     }
 }
@@ -182,9 +184,8 @@ private fun Editing(what: String, house: House, photo: Uri?, open: (String) -> U
     val id = parts.getOrNull(1)?.toIntOrNull()
     @Composable
     fun <T : Any> Existing(now: T?, show: @Composable (T?) -> Unit) {
-        var last by remember { mutableStateOf(now) }
-        if (now != null) last = now
-        if (id != null && last == null) LaunchedEffect(Unit) { close() } else show(last)
+        val original = remember { now }
+        if (id != null && original == null) LaunchedEffect(Unit) { close() } else show(original)
     }
     when (parts[0]) {
         "chore" -> Existing(house.chores.find { it.id == id }) { ChoreEditor(it, close) }

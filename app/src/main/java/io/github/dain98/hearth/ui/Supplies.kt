@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -23,8 +24,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.dain98.hearth.core.Supply
 import io.github.dain98.hearth.core.listOfNames
+import io.github.dain98.hearth.data.json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 
 private fun status(s: Supply) = when {
@@ -37,7 +40,6 @@ private fun status(s: Supply) = when {
 @Composable
 fun SuppliesPage(open: (String) -> Unit) {
     val house = LocalHouse.current
-    val task = rememberTask()
     val needed = house.supplies.filter { it.needed }
     val none = house.supplies.isEmpty()
     Title(if (none) "What do you keep running out of?" else if (needed.isNotEmpty()) "Buy ${listOfNames(needed.map { it.name.lowercase() })}" else "Nothing to buy right now", style = Headline)
@@ -59,12 +61,14 @@ fun SuppliesPage(open: (String) -> Unit) {
         }
     }
     house.supplies.find { it.id == picked }?.let { s ->
+        val task = rememberTask()
+        val revision by rememberSaveable(s.id) { mutableStateOf(s.revision) }
         val close = { picked = null }
         Sheet(s.name, close) {
             Text("${status(s)}. It usually lasts ${s.lastsDays} days.")
             Actions {
                 MainButton("Bought it", { close(); open("bought:${s.id}") })
-                if (!s.out) QuietButton("It's run out", { task.run { act("POST", "/supplies/${s.id}/out"); close() } }, enabled = !task.busy)
+                if (!s.out) QuietButton("It's run out", { task.run { act("POST", "/supplies/${s.id}/out", revision = revision); close() } }, enabled = !task.busy)
             }
             ErrorNote(task.error)
             TextAction("Edit item", { close(); open("supply:${s.id}") })
@@ -77,19 +81,38 @@ fun BoughtEditor(supply: Supply, onClose: () -> Unit) = Editor("Bought ${supply.
     val house = LocalHouse.current
     var amount by rememberSaveable { mutableStateOf("") }
     val task = rememberTask()
-    val count = house.active.size
+    val revision by rememberSaveable { mutableStateOf(supply.revision) }
+    val key = rememberOperationKey()
+    val currency = rememberSaveable { house.currency }
+    val members = rememberMembers()
+    val count = members.size
+    val membersChanged = remember(house.members) { house.active.map { it.id } != members }
+    val paid = amount.isNotBlank()
+    val problem = when {
+        !paid -> null
+        currency != house.currency -> "The currency has changed. Open this again to check the amount."
+        membersChanged -> "The housemates have changed. Open this again to check the split."
+        else -> null
+    }
     MoneyField("What did you pay?", amount, { amount = it }, hint = (if (count > 1) "Split equally between all $count of you. " else "") + "Leave it empty to only restock.")
-    ErrorNote(task.error)
+    ErrorNote(problem ?: task.error)
     MainButton("Restock", {
         task.run {
-            act("POST", "/supplies/${supply.id}/bought", buildJsonObject { if (amount.isBlank()) put("amount", JsonNull) else put("amount", readMoney(amount, house.currency)) })
+            val body = buildJsonObject {
+                if (paid) {
+                    put("amount", readMoney(amount, currency))
+                    put("members", json.encodeToJsonElement(members))
+                } else put("amount", JsonNull)
+            }
+            act("POST", "/supplies/${supply.id}/bought", body, revision, key = key)
             onClose()
         }
-    }, enabled = !task.busy)
+    }, enabled = !task.busy && problem == null)
 }
 
 @Composable
 fun SupplyEditor(supply: Supply?, onClose: () -> Unit) = Editor(supply?.let { "Edit ${it.name}" } ?: "Add item", onClose) {
+    val revision by rememberSaveable { mutableStateOf(supply?.revision) }
     var name by rememberSaveable { mutableStateOf(supply?.name.orEmpty()) }
     var days by rememberSaveable { mutableStateOf("${supply?.lastsDays ?: 30}") }
     val task = rememberTask()
@@ -99,9 +122,9 @@ fun SupplyEditor(supply: Supply?, onClose: () -> Unit) = Editor(supply?.let { "E
     MainButton(if (supply != null) "Save item" else "Add item", {
         task.run {
             val body = buildJsonObject { put("name", need(name, "The item's name")); put("lastsDays", days.trim().toIntOrNull() ?: throw Problem("Enter a number of days.")) }
-            if (supply != null) act("PUT", "/supplies/${supply.id}", body) else act("POST", "/supplies", body)
+            if (supply != null) act("PUT", "/supplies/${supply.id}", body, revision) else act("POST", "/supplies", body)
             onClose()
         }
     }, enabled = !task.busy)
-    if (supply != null) Remove("Delete item", "Stop tracking ${supply.name}?", "/supplies/${supply.id}", onClose)
+    if (supply != null) Remove("Delete item", "Stop tracking ${supply.name}?", "/supplies/${supply.id}", onClose, revision)
 }
