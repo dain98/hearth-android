@@ -64,6 +64,8 @@ import io.github.dain98.hearth.core.splitEqually
 import io.github.dain98.hearth.data.ApiError
 import io.github.dain98.hearth.data.json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
@@ -392,39 +394,57 @@ fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
         val task = rememberTask()
         val scan = rememberTask()
 
+        // Only versioned servers enforce the provider on the request carrying the photo.
+        // A saved snapshot can predate a server rollback, so check the live server too.
+        fun House.canReadAt(url: String) = version != null && vision?.url == url
         fun scanPhoto(uri: Uri, attach: Boolean, destination: String? = null) = scan.run {
-            pending = null
             found = ""
-            if (destination != null && destination != house.vision?.url) {
-                throw Problem("Receipt scanning settings changed. Check the service before scanning again.")
+            val taken = try {
+                openPhoto(context, uri)
+            } catch (e: Problem) {
+                // A blocked stream may fail after the old activity has been destroyed.
+                // That failure must not clear the selection now held by the new activity.
+                currentCoroutineContext().ensureActive()
+                pending = null
+                throw e
             }
-            val taken = openPhoto(context, uri)
-            receipt = if (attach) taken else null
-            receiptUri = if (attach) uri else null
             var problem = ""
-            val byModel = if (destination == null) null else try {
+            val byModel = if (destination == null) null else withContext(Dispatchers.IO) {
+                val api = hearth.api ?: throw Problem("Sign in again to continue.")
+                if (!house.canReadAt(destination) || !api.call<House>("GET", "/house").canReadAt(destination)) {
+                    throw Problem("Receipt scanning settings changed. Read on this device or choose the photo again.")
+                }
                 val body = buildJsonObject {
                     put("image", taken.base64)
                     put("provider", destination)
                     put("currency", currency)
                 }
-                withContext(Dispatchers.IO) { hearth.api!!.call<ReceiptFacts>("POST", "/receipts/read", body, patient = true) }
-            } catch (e: ApiError) { problem = "${e.message} The phone's own reader was used instead. "; null }
+                try {
+                    api.call<ReceiptFacts>("POST", "/receipts/read", body, patient = true)
+                } catch (e: ApiError) {
+                    problem = "${e.message} The phone's own reader was used instead. "
+                    null
+                }
+            }
             val facts = byModel ?: readReceiptText(readText(taken.bitmap, currency == "KRW"), currency, house.today)
+            // Commit the selection and the results together. Cancellation leaves the URI
+            // pending so recreation can resume local OCR or ask again before any upload.
+            receipt = if (attach) taken else null
+            receiptUri = if (attach) uri else null
+            pending = null
             scannedShop = facts.shop.orEmpty()
             scannedDate = facts.date ?: house.today
             scannedAmount = facts.amount?.let { moneyInput(it, currency) }.orEmpty()
             found = problem + if (facts.amount != null) "Found a total of ${house.cash(facts.amount)}. Check it against the receipt before saving." else "Couldn't make out the total. Type the amount in instead."
         }
 
-        // Restore the preview after recreation without sending the photo for reading again.
-        LaunchedEffect(Unit) {
-            receiptUri?.let { uri -> scan.run { receipt = openPhoto(context, uri) } }
-        }
         val selected = pending
         val destination = provider
         LaunchedEffect(selected) {
             if (selected != null && destination == null) scanPhoto(selected, attach = true)
+            else if (selected == null && receipt == null) {
+                receiptUri?.let { uri -> scan.run { receipt = openPhoto(context, uri) } }
+            }
         }
 
         val attached by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, expense?.id) {
@@ -433,15 +453,18 @@ fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
         val image = receipt?.let { remember(it) { it.bitmap.asImageBitmap() } } ?: attached.takeIf { !removed && receiptUri == null }
         if (image != null) Image(image, "Receipt. Tap to change its size.", Modifier.fillMaxWidth().heightIn(max = if (full) 4000.dp else 220.dp).clickable(role = Role.Button) { full = !full }, contentScale = ContentScale.Fit)
         if (selected != null && destination != null) {
-            Column {
+            val canSend = house.canReadAt(destination)
+            if (canSend) Column {
                 Text("Hearth can send this receipt for reading to:")
                 Text(destination.toUri().run { "$scheme://${encodedAuthority?.substringAfterLast('@')}" }, style = Strong)
                 Text("Or read it on this device without uploading or attaching the photo.")
+            } else {
+                Text("Hearth can't confirm the reading service. Read on this device without uploading or attaching the photo.")
             }
             Actions {
-                MainButton("Read on this device only", { scanPhoto(selected, attach = false) }, enabled = !scan.busy)
-                QuietButton("Send for reading", { scanPhoto(selected, attach = true, destination = destination) }, enabled = !scan.busy)
-                TextAction("Cancel", { pending = null })
+                MainButton(if (scan.busy) "Reading receipt…" else "Read on this device only", { scanPhoto(selected, attach = false) }, enabled = !scan.busy)
+                if (canSend) QuietButton("Send for reading", { scanPhoto(selected, attach = true, destination = destination) }, enabled = !scan.busy)
+                TextAction("Cancel", { pending = null; scan.error = "" }, enabled = !scan.busy)
             }
         } else Actions {
             PhotoButtons(if (scan.busy) "Reading receipt…" else if (image != null) "Scan another" else "Scan receipt", !scan.busy && !task.busy) {

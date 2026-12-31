@@ -2,7 +2,7 @@
 
 The Android app for [Hearth](https://github.com/dain98/hearth), a self-hosted app for people who share a home. It does what the web app does: chores, money, supplies, notes and house settings. It also has:
 
-- **Receipts from the camera, your photos, or another app's Share menu.** If your house uses a vision model, choose whether to send each photo or read it only on this phone.
+- **Receipts from the camera, your photos, or another app's Share menu.** If your house uses a vision model, choose whether to send each photo or read it only on this phone. On older servers that can't verify the service, the phone reads receipts locally.
 - **Daily reminders** without ntfy. Turn them on under House.
 - **The last version of the house when you're offline.** Payment handles and reminder addresses stay out of the saved copy. Changes and loading older spending need a connection.
 

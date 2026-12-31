@@ -69,10 +69,13 @@ fun square(from: Bitmap, size: Int): Bitmap {
 /** Reads a receipt on the phone itself, putting words from the same printed line back together. */
 suspend fun readText(bitmap: Bitmap, korean: Boolean): String {
     val reader = TextRecognition.getClient(if (korean) KoreanTextRecognizerOptions.Builder().build() else TextRecognizerOptions.DEFAULT_OPTIONS)
-    val found = suspendCancellableCoroutine<Text?> { waiting ->
-        reader.process(InputImage.fromBitmap(bitmap, 0)).addOnSuccessListener { waiting.resume(it) }.addOnFailureListener { waiting.resume(null) }.addOnCanceledListener { waiting.cancel() }
+    val found = try {
+        suspendCancellableCoroutine<Text?> { waiting ->
+            reader.process(InputImage.fromBitmap(bitmap, 0)).addOnSuccessListener { waiting.resume(it) }.addOnFailureListener { waiting.resume(null) }.addOnCanceledListener { waiting.cancel() }
+        }
+    } finally {
+        reader.close()
     }
-    reader.close()
     return joinRows(found?.textBlocks.orEmpty().flatMap { it.lines }.mapNotNull { l ->
         l.cornerPoints?.takeIf { it.size == 4 }?.let { (a, b, c, d) -> Line(l.text, (a.x + d.x) / 2f, (a.y + d.y) / 2f, (b.x + c.x) / 2f, (b.y + c.y) / 2f, hypot((d.x - a.x).toFloat(), (d.y - a.y).toFloat())) }
     })

@@ -7,6 +7,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -146,8 +149,52 @@ class WholeAppTest {
             runBlocking {
                 hearth.act("PUT", "/house/vision", json.parseToJsonElement("""{"url":"https://reader.invalid/v1","model":"reader"}"""))
             }
-            scenario.onActivity { it.startActivity(sharedReceipt(it)) }
-            see("https://reader.invalid")
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val shared = sharedReceipt(context)
+            val file = File(context.cacheDir, "photos/test.jpg")
+            val jpeg = file.readBytes()
+            // Hold the first open in progress until the activity has been recreated.
+            // The same URI then points at the real photo for the user's second choice.
+            check(file.delete())
+            Os.mkfifo(file.path, 384)
+            scenario.onActivity { it.startActivity(shared) }
+            val versioned = (hearth.screen.value as Screen.Home).house.version != null
+            if (versioned) {
+                see("https://reader.invalid")
+                press("Send for reading")
+            } else {
+                see("can't confirm the reading service")
+                rule.onNodeWithText("Send for reading").assertDoesNotExist()
+                press("Read on this device only")
+            }
+            var writer: java.io.FileDescriptor? = null
+            rule.waitUntil(5_000) {
+                try {
+                    writer = Os.open(file.path, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK, 0)
+                    true
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.ENXIO) throw e
+                    false
+                }
+            }
+            try {
+                check(file.delete())
+                file.writeBytes(jpeg)
+                scenario.recreate()
+                see("Read on this device only")
+                if (versioned) rule.onNodeWithText("Send for reading").assertIsEnabled()
+                else rule.onNodeWithText("Send for reading").assertDoesNotExist()
+            } finally {
+                Os.close(writer!!)
+            }
+            // The host now changes providers without updating this phone's prompt.
+            runBlocking {
+                api.send("PUT", "/house/vision", json.parseToJsonElement("""{"url":"https://other.invalid/v1","model":"reader"}"""))
+            }
+            if (versioned) {
+                press("Send for reading")
+                see("Receipt scanning settings changed")
+            } else rule.onNodeWithText("Send for reading").assertDoesNotExist()
             press("Read on this device only")
             see("Found a total of $15.76.")
             type("What was it for?", "Local scan")
