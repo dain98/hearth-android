@@ -194,6 +194,9 @@ class WholeAppTest {
             if (versioned) {
                 press("Send for reading")
                 see("Receipt scanning settings changed")
+                see("https://other.invalid")
+                rule.onNodeWithText("https://reader.invalid").assertDoesNotExist()
+                rule.onNodeWithText("Send for reading").assertIsEnabled()
             } else rule.onNodeWithText("Send for reading").assertDoesNotExist()
             press("Read on this device only")
             see("Found a total of $15.76.")

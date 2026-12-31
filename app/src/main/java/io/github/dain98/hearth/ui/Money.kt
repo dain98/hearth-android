@@ -409,19 +409,25 @@ fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
                 throw e
             }
             var problem = ""
-            val byModel = if (destination == null) null else withContext(Dispatchers.IO) {
+            val byModel = if (destination == null) null else {
                 val api = hearth.api ?: throw Problem("Sign in again to continue.")
-                if (!house.canReadAt(destination) || !api.call<House>("GET", "/house").canReadAt(destination)) {
-                    throw Problem("Receipt scanning settings changed. Read on this device or choose the photo again.")
+                fun askAgain(latest: House): Nothing {
+                    // Keep the choice open even if the host disabled remote reading.
+                    provider = latest.vision?.url ?: destination
+                    throw Problem("Receipt scanning settings changed. Check the service and choose how to read the photo again.")
                 }
+                val live = hearth.liveHouse()
+                if (!live.canReadAt(destination) || currency != live.currency || hearth.api !== api) askAgain(live)
                 val body = buildJsonObject {
                     put("image", taken.base64)
                     put("provider", destination)
                     put("currency", currency)
                 }
                 try {
-                    api.call<ReceiptFacts>("POST", "/receipts/read", body, patient = true)
+                    withContext(Dispatchers.IO) { api.call<ReceiptFacts>("POST", "/receipts/read", body, patient = true) }
                 } catch (e: ApiError) {
+                    // The service can change between the live check and the upload.
+                    if (e.status == 409) askAgain(hearth.liveHouse())
                     problem = "${e.message} The phone's own reader was used instead. "
                     null
                 }

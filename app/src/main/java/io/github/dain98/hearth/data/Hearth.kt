@@ -134,6 +134,11 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
             authenticated { api, _ -> api.call<House>(method, path, body, revision = revision, key = key).also(::show) }
         }
 
+    /** Require a live response for consent checks. A failed refresh mustn't fall back to cached settings. */
+    suspend fun liveHouse(): House = withContext(io) {
+        authenticated { api, _ -> api.call<House>("GET", "/house").also(::show) }
+    }
+
     suspend fun olderSpending() = withContext(io) {
         authenticated { api, home ->
             val house = home.house
