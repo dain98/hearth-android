@@ -3,6 +3,7 @@ package io.github.dain98.hearth.data
 import io.github.dain98.hearth.core.House
 import io.github.dain98.hearth.core.Invite
 import io.github.dain98.hearth.core.Session
+import io.github.dain98.hearth.core.Spending
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,10 +25,10 @@ sealed interface Screen {
     data class Enter(val base: String, val session: Session) : Screen
     data class Join(val base: String, val token: String, val invite: Invite) : Screen
     /** `offline` says why this might be out of date, or is null when it's current. */
-    data class Home(val house: House, val offline: String?) : Screen
+    data class Home(val house: House, val offline: String?, val fromCache: Boolean = false) : Screen
 }
 
-/** The one place that holds the house. The server answers every change with the whole house, so that's all there is to keep. */
+/** The current snapshot, plus any older spending loaded for that version of the house. */
 class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dispatchers.IO) {
     private val state = MutableStateFlow<Screen>(Screen.Starting)
     val screen: StateFlow<Screen> = state
@@ -55,14 +56,25 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
             val c = store.connection
             if (c == null) { state.value = Screen.Connect; return@withLock }
             use(c.base, c.cookies)
-            store.snapshot?.takeIf { it.base == c.base && c.cookies.isNotEmpty() }?.let { state.value = Screen.Home(it.house, null) }
+            store.snapshot?.takeIf { it.base == c.base && c.cookies.isNotEmpty() }?.let {
+                api!!.memberId = it.house.me.id
+                state.value = Screen.Home(it.house, "Connecting to Hearth.", fromCache = true)
+            }
         }
         refresh()
     }
 
     private fun show(house: House) {
-        state.value = Screen.Home(house, null)
-        store.snapshot = Snapshot(api!!.base.toString(), house)
+        val api = api!!
+        api.memberId = house.me.id
+        val previous = (state.value as? Screen.Home)?.house
+        // Leave older pages in memory on an unchanged refresh, never in the offline copy.
+        val same = house.version != null && previous != null && previous.version == house.version && previous.me.id == house.me.id
+        val visible = if (same && previous.expenses.size > house.expenses.size) {
+            house.copy(expenses = previous.expenses, moreExpenses = previous.moreExpenses)
+        } else house
+        state.value = Screen.Home(visible, null)
+        store.snapshot = Snapshot(api.base.toString(), house)
     }
 
     private fun signedOut() {
@@ -78,6 +90,7 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
         if (session.signedIn) show(api.call("GET", "/house"))
         else {
             store.snapshot = null
+            api.memberId = null
             state.value = Screen.Enter(api.base.toString(), session)
         }
     }
@@ -99,21 +112,41 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
         }
     }
 
-    /** Sends a change and shows the house as it is afterwards. Finishes even if the screen that asked has gone. */
-    suspend fun act(method: String, path: String, body: JsonElement? = null) = withContext(io + NonCancellable) {
-        val again = now {
+    private suspend fun <T> authenticated(work: suspend (Api, Screen.Home) -> T): T {
+        val origin = api
+        return now {
+            val home = state.value as? Screen.Home
+            if (origin == null || origin !== api || home == null) throw ApiError(401, "Sign in again to continue.")
             try {
-                show(api!!.call(method, path, body))
-                null
+                work(origin, home)
             } catch (e: ApiError) {
                 if (e.status == 401) signedOut()
-                e
+                // Show what was actually saved without making the error wait for another request.
+                if (e.status == 409 || e.unsure) later.launch { refresh() }
+                throw e
             }
-        } ?: return@withContext
-        // Someone else changed this first, or nobody knows whether it was saved. Show what it looks like now.
-        // Not waited for: the message matters more, and the server may be slow or gone.
-        if (again.status == 409 || again.unsure) later.launch { refresh() }
-        throw again
+        }
+    }
+
+    /** Finish a submitted change even if the screen that asked has gone. */
+    suspend fun act(method: String, path: String, body: JsonElement? = null, revision: Long? = null, key: String? = null): House =
+        withContext(io + NonCancellable) {
+            authenticated { api, _ -> api.call<House>(method, path, body, revision = revision, key = key).also(::show) }
+        }
+
+    /** Require a live response for consent checks. A failed refresh mustn't fall back to cached settings. */
+    suspend fun liveHouse(): House = withContext(io) {
+        authenticated { api, _ -> api.call<House>("GET", "/house").also(::show) }
+    }
+
+    suspend fun olderSpending() = withContext(io) {
+        authenticated { api, home ->
+            val house = home.house
+            if (!house.moreExpenses || house.version == null) return@authenticated
+            val last = house.expenses.last()
+            val page = api.call<Spending>("GET", "/expenses?beforeDate=${last.date}&beforeId=${last.id}&version=${house.version}")
+            state.value = home.copy(house = house.copy(expenses = house.expenses + page.expenses, moreExpenses = page.moreExpenses))
+        }
     }
 
     suspend fun connect(text: String) = withContext(io) {

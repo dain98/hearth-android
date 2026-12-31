@@ -49,6 +49,7 @@ private class Once(private val bytes: ByteArray) : RequestBody() {
 /** Talks to one Hearth. Its sign-in cookie only ever goes back to exactly the address that set it. */
 class Api(val base: HttpUrl, saved: List<SavedCookie> = emptyList(), private val onCookies: (List<SavedCookie>) -> Unit = {}, client: OkHttpClient = shared) {
     private var cookies = saved
+    @Volatile internal var memberId: Int? = null
     private fun isHome(url: HttpUrl) = url.scheme == base.scheme && url.host == base.host && url.port == base.port
 
     private val http = client.newBuilder().cookieJar(object : CookieJar {
@@ -70,15 +71,20 @@ class Api(val base: HttpUrl, saved: List<SavedCookie> = emptyList(), private val
 
     fun receiptUrl(expenseId: Int) = base.newBuilder().addPathSegments("api/expenses/$expenseId/receipt").build()
 
-    private fun request(method: String, url: HttpUrl, body: JsonElement?): Request {
+    private fun request(method: String, url: HttpUrl, body: JsonElement?, revision: Long?, key: String?): Request {
         val payload = if (method == "GET") null else Once(body?.toString().orEmpty().toByteArray())
-        return Request.Builder().url(url).header("content-type", "application/json").method(method, payload).build()
+        return Request.Builder().url(url).header("content-type", "application/json").method(method, payload).apply {
+            memberId?.let { header("X-Hearth-Member", it.toString()) }
+            if (revision != null) header("If-Match", "\"$revision\"")
+            if (key != null) header("Idempotency-Key", key)
+        }.build()
     }
 
-    suspend fun send(method: String, path: String, body: JsonElement? = null, patient: Boolean = false): String =
-        exchange(method, base.newBuilder().addPathSegments("api" + path).build(), body, patient).decodeToString()
+    suspend fun send(method: String, path: String, body: JsonElement? = null, patient: Boolean = false, revision: Long? = null, key: String? = null): String =
+        exchange(method, base.resolve("api$path")!!, body, patient, revision, key).decodeToString()
 
-    suspend inline fun <reified T> call(method: String, path: String, body: JsonElement? = null, patient: Boolean = false): T = decode(serializer<T>(), send(method, path, body, patient))
+    suspend inline fun <reified T> call(method: String, path: String, body: JsonElement? = null, patient: Boolean = false, revision: Long? = null, key: String? = null): T =
+        decode(serializer<T>(), send(method, path, body, patient, revision, key))
 
     fun <T> decode(type: DeserializationStrategy<T>, text: String): T = try {
         json.decodeFromString(type, text)
@@ -89,10 +95,10 @@ class Api(val base: HttpUrl, saved: List<SavedCookie> = emptyList(), private val
     suspend fun bytes(url: HttpUrl): ByteArray = exchange("GET", url, null, false)
 
     /** `patient` waits longer, for a model that's reading a photo. */
-    private suspend fun exchange(method: String, url: HttpUrl, body: JsonElement?, patient: Boolean): ByteArray {
+    private suspend fun exchange(method: String, url: HttpUrl, body: JsonElement?, patient: Boolean, revision: Long? = null, key: String? = null): ByteArray {
         val client = if (patient) http.newBuilder().readTimeout(100, TimeUnit.SECONDS).build() else http
         val (code, bytes) = try {
-            client.newCall(request(method, url, body)).await()
+            client.newCall(request(method, url, body, revision, key)).await()
         } catch (e: IOException) {
             val never = e is UnknownHostException || e is ConnectException || e is NoRouteToHostException || e is SSLException
             throw when {

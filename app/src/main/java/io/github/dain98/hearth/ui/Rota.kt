@@ -122,7 +122,7 @@ fun RotaPage(open: (String) -> Unit) {
                     Text(chore.name, style = Strong)
                     Text(dueText(house, t).replaceFirstChar(Char::uppercase), style = if (t.late) Small.copy(color = Linen) else Small)
                 }
-                MainButton("Done", { task.run { act("PUT", "/chores/${chore.id}/turns/${t.due}", done(true)) } }, Modifier.semantics { contentDescription = "Mark as done: ${chore.name}" }, !task.busy)
+                MainButton("Done", { task.run { act("PUT", "/chores/${chore.id}/turns/${t.due}", done(true), chore.revision) } }, Modifier.semantics { contentDescription = "Mark as done: ${chore.name}" }, !task.busy)
             }
         }
     }
@@ -226,12 +226,13 @@ private fun Day(house: House, t: Turn, now: Boolean, modifier: Modifier, onOpen:
 fun TurnEditor(chore: Chore, turn: Turn, onClose: () -> Unit) = Sheet(chore.name, onClose) {
     val house = LocalHouse.current
     val task = rememberTask()
+    val revision by rememberSaveable { mutableStateOf(chore.revision) }
     var to by rememberSaveable { mutableIntStateOf(house.active.firstOrNull { it.id != turn.memberId }?.id ?: turn.memberId) }
     var swap by rememberSaveable { mutableStateOf(false) }
     var giving by rememberSaveable { mutableStateOf(false) }
     val giveBack = if (to == turn.memberId) null else turnInReturn(chore, turn, to)
     val swapping = swap && giveBack != null
-    fun change(body: JsonElement) = task.run { act("PUT", "/chores/${chore.id}/turns/${turn.due}", body); onClose() }
+    fun change(body: JsonElement) = task.run { act("PUT", "/chores/${chore.id}/turns/${turn.due}", body, revision); onClose() }
     Person(house.member(turn.memberId))
     Text(if (turn.done) "Finished, for ${weekdayDate(turn.due)}." else "${if (turn.late || turn.missed) "Was due" else "Due"} ${weekdayDate(turn.due)}.")
     if (turn.open) MainButton(if (turn.done) "Mark as not done" else "Mark as done", { change(done(!turn.done)) }, enabled = !task.busy)
@@ -253,6 +254,7 @@ private fun Schedule.text() = json.encodeToString(Schedule.serializer(), this)
 fun ChoreEditor(chore: Chore?, onClose: () -> Unit) = Editor(chore?.let { "Edit ${it.name}" } ?: "Add chore", onClose) {
     val house = LocalHouse.current
     val task = rememberTask()
+    val revision by rememberSaveable { mutableStateOf(chore?.revision) }
     var name by rememberSaveable { mutableStateOf(chore?.name.orEmpty()) }
     var saved by rememberSaveable { mutableStateOf((chore?.schedule ?: Schedule.Week(1, listOf(6))).text()) }
     val schedule = json.decodeFromString(Schedule.serializer(), saved)
@@ -285,11 +287,11 @@ fun ChoreEditor(chore: Chore?, onClose: () -> Unit) = Editor(chore?.let { "Edit 
                 put("turnBy", json.encodeToJsonElement(by)); put("rotation", json.encodeToJsonElement(rotation))
                 if (!same || startOn != running) put("startOn", startOn)
             }
-            if (chore != null) act("PUT", "/chores/${chore.id}", body) else act("POST", "/chores", body)
+            if (chore != null) act("PUT", "/chores/${chore.id}", body, revision) else act("POST", "/chores", body)
             onClose()
         }
     }, enabled = !task.busy)
-    if (chore != null) Remove("Delete chore", "Delete ${chore.name} and its turns for everyone?", "/chores/${chore.id}", onClose)
+    if (chore != null) Remove("Delete chore", "Delete ${chore.name} and its turns for everyone?", "/chores/${chore.id}", onClose, revision)
 }
 
 @Composable

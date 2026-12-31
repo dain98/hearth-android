@@ -64,6 +64,8 @@ import io.github.dain98.hearth.core.splitEqually
 import io.github.dain98.hearth.data.ApiError
 import io.github.dain98.hearth.data.json
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
@@ -76,6 +78,8 @@ private const val PAGE = 50
 @Composable
 fun MoneyPage(open: (String) -> Unit) {
     val house = LocalHouse.current
+    val hearth = LocalHearth.current
+    val older = rememberTask()
     var shown by rememberSaveable { mutableIntStateOf(PAGE) }
     // The payment in the open sheet: from, to, amount and the ledger then. It's kept as it was when opened, because
     // the house refreshes underneath, and someone may already have sent this amount.
@@ -120,7 +124,8 @@ fun MoneyPage(open: (String) -> Unit) {
     Column {
         Title("Spending")
         if (house.expenses.isEmpty()) Text("Nothing yet. Add the first thing someone paid for on everyone's behalf.", Modifier.padding(top = 6.dp))
-        house.expenses.take(shown).groupBy { it.date.take(7) }.forEach { (_, month) ->
+        val expenses = if (house.version == null && house.expenses.size > shown) house.expenses.subList(0, shown) else house.expenses
+        expenses.groupBy { it.date.take(7) }.forEach { (_, month) ->
             Text(monthYear(month[0].date), Modifier.padding(top = 10.dp), style = Small)
             month.forEach { e ->
                 ListRow(onClick = { open("expense:${e.id}") }) {
@@ -139,7 +144,12 @@ fun MoneyPage(open: (String) -> Unit) {
                 }
             }
         }
-        if (house.expenses.size > shown) TextAction("Show older spending", { shown += PAGE }, Modifier.padding(top = 6.dp))
+        if (house.moreExpenses || expenses.size < house.expenses.size) {
+            TextAction("Show older spending", {
+                if (house.moreExpenses) older.run { hearth.olderSpending() } else shown += PAGE
+            }, Modifier.padding(top = 6.dp), enabled = !older.busy)
+        }
+        ErrorNote(older.error)
     }
 }
 
@@ -151,6 +161,7 @@ private fun SettleSheet(t: Transfer, after: Long, onClose: () -> Unit) {
     val house = LocalHouse.current
     val context = LocalContext.current
     val task = rememberTask()
+    val key = rememberOperationKey()
     var zelle by rememberSaveable { mutableStateOf(false) }
     val payee = house.member(t.to)
     val current = t in house.transfers
@@ -171,7 +182,7 @@ private fun SettleSheet(t: Transfer, after: Long, onClose: () -> Unit) {
             }
             if (payee.paypal == null && payee.venmo == null && payee.zelle == null) Text("${payee.name} hasn't added PayPal, Venmo or Zelle yet.", style = Small)
         }
-        QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, after)); onClose() } }, enabled = !task.busy)
+        QuietButton("Mark as paid", { task.run { act("POST", "/payments", payment(t.from, t.to, t.amount, after), key = key); onClose() } }, enabled = !task.busy)
         ErrorNote(task.error)
     }
 }
@@ -218,6 +229,7 @@ private fun payment(from: Int, to: Int, amount: Long, after: Long) = buildJsonOb
 fun PaymentEditor(onClose: () -> Unit) = Editor("Record payment", onClose) {
     val house = LocalHouse.current
     val task = rememberTask()
+    val key = rememberOperationKey()
     // What was on screen when this opened. The house refreshes underneath, which mustn't hide a duplicate.
     val after by rememberSaveable { mutableLongStateOf(house.ledger) }
     // Both people come from the same suggestion, so that the money goes the right way.
@@ -230,24 +242,37 @@ fun PaymentEditor(onClose: () -> Unit) = Editor("Record payment", onClose) {
     MemberChoice("Who did they pay?", to, { to = it }, include = owing)
     MoneyField("Amount", amount, { amount = it })
     ErrorNote(task.error)
-    MainButton("Record payment", { task.run { act("POST", "/payments", payment(from, to, readMoney(amount, house.currency), after)); onClose() } }, enabled = !task.busy)
+    MainButton("Record payment", {
+        task.run {
+            act("POST", "/payments", payment(from, to, readMoney(amount, house.currency), after), key = key)
+            onClose()
+        }
+    }, enabled = !task.busy)
 }
 
 private enum class Kind { EQUAL, PERCENT, EXACT }
 
 /** The "How is it split?" part of a form, next to [payer] and starting from the shares it already has. Returns what reads it back. */
 @Composable
-private fun splitFields(amount: String, shares: List<Share>?, start: Kind, include: Collection<Int> = emptyList(), percentages: List<Share>? = null, payer: @Composable (Modifier) -> Unit): () -> Split {
+private fun splitFields(members: List<Int>, amount: String, shares: List<Share>?, start: Kind, include: Collection<Int> = emptyList(), percentages: List<Share>? = null, payer: @Composable (Modifier) -> Unit): (() -> Split)? {
     val house = LocalHouse.current
     val currency = house.currency
+    val changed = remember(house.members, members) {
+        val active = house.active
+        active.size != members.size || active.any { it.id !in members }
+    }
     val people = people(include)
     var kind by rememberSaveable { mutableStateOf(start) }
-    var equally by rememberSaveable { mutableStateOf(shares?.map { it.memberId } ?: house.active.map { it.id }) }
+    var equally by rememberSaveable { mutableStateOf(shares?.map { it.memberId } ?: members) }
     var exactly by rememberSaveable { mutableStateOf(shares.orEmpty().associate { it.memberId to moneyInput(it.amount, currency) }) }
     var percents by rememberSaveable { mutableStateOf(people.associate { m -> m.id to (percentages?.of(m.id) ?: 0L) }) }
+    var choosing by rememberSaveable { mutableStateOf(equally.toSet() != members.toSet()) }
+    if (changed) {
+        ErrorNote("Someone joined or left the house. Close and reopen this form to check who pays and how the cost is split.")
+        return null
+    }
     val each = people.map { Share(it.id, percents[it.id] ?: 0) }
     val total = parseMoney(amount, currency)
-    var choosing by rememberSaveable { mutableStateOf(equally.toSet() != house.active.map { it.id }.toSet()) }
     SideBySide(payer) { Choice("How is it split?", kind, listOfNotNull(Kind.EQUAL to "Equally", if (percentages != null) Kind.PERCENT to "Percentage" else null, Kind.EXACT to "Amounts"), { kind = it }, it) }
     when (kind) {
         Kind.EQUAL -> if (!choosing) Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -328,77 +353,164 @@ private fun PercentSliders(value: List<Share>, onChange: (List<Share>) -> Unit, 
 
 @Composable
 fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
+    val revision by rememberSaveable { mutableStateOf(expense?.revision) }
     if (expense?.isPayment == true) return Editor("Payment", onClose) {
         val house = LocalHouse.current
         Text("${house.member(expense.payerId).name} paid ${house.member(expense.shares[0].memberId).name} ${house.cash(expense.amount)} on ${dayMonth(expense.date)}.")
-        Remove("Delete payment", "Delete this payment? The debt it settled comes back.", "/expenses/${expense.id}", onClose)
+        Remove("Delete payment", "Delete this payment? The debt it settled comes back.", "/expenses/${expense.id}", onClose, revision)
     }
     Editor(if (expense != null) "Edit expense" else "Add expense", onClose) {
         val house = LocalHouse.current
         val hearth = LocalHearth.current
         val context = LocalContext.current
-        val currency = house.currency
-        val sharers = expense?.shares?.map { it.memberId } ?: house.active.map { it.id }
+        val currency by rememberSaveable { mutableStateOf(house.currency) }
+        if (currency != house.currency) {
+            ErrorNote("The house currency changed from $currency to ${house.currency}. Reopen the expense and check the amount.")
+            return@Editor
+        }
+        val key = if (expense == null) rememberOperationKey() else null
+        val members = rememberMembers()
+        val sharers = expense?.shares?.map { it.memberId } ?: members
         val isEqual = expense == null || splitEqually(expense.amount, sharers, expense.payerId).toSet() == expense.shares.toSet()
-        var description by rememberSaveable { mutableStateOf(expense?.description.orEmpty()) }
+        // A new scan replaces the last scan, never a saved value or an edit (even an empty one).
+        var manualShop by rememberSaveable { mutableStateOf(expense?.description) }
+        var manualAmount by rememberSaveable { mutableStateOf(expense?.let { moneyInput(it.amount, currency) }) }
+        var manualDate by rememberSaveable { mutableStateOf(expense?.date) }
+        var scannedShop by rememberSaveable { mutableStateOf("") }
+        var scannedAmount by rememberSaveable { mutableStateOf("") }
+        var scannedDate by rememberSaveable { mutableStateOf(house.today) }
+        val description = manualShop ?: scannedShop
+        val amount = manualAmount ?: scannedAmount
+        val date = manualDate ?: scannedDate
         var note by rememberSaveable { mutableStateOf(expense?.note.orEmpty()) }
-        var amount by rememberSaveable { mutableStateOf(expense?.let { moneyInput(it.amount, currency) }.orEmpty()) }
-        var date by rememberSaveable { mutableStateOf(expense?.date ?: house.today) }
         var payerId by rememberSaveable { mutableIntStateOf(expense?.payerId ?: house.me.id) }
         var found by rememberSaveable { mutableStateOf("") }
+        var pending by rememberSaveable { mutableStateOf(photo) }
+        var provider by rememberSaveable { mutableStateOf(house.vision?.url) }
+        var receiptUri by rememberSaveable { mutableStateOf<Uri?>(null) }
         var receipt by remember { mutableStateOf<Photo?>(null) }
         var removed by rememberSaveable { mutableStateOf(false) }
         var full by rememberSaveable { mutableStateOf(false) }
         val task = rememberTask()
         val scan = rememberTask()
 
-        fun scanPhoto(uri: Uri) = scan.run {
+        // Only versioned servers enforce the provider on the request carrying the photo.
+        // A saved snapshot can predate a server rollback, so check the live server too.
+        fun House.canReadAt(url: String) = version != null && vision?.url == url
+        fun scanPhoto(uri: Uri, attach: Boolean, destination: String? = null) = scan.run {
             found = ""
-            val taken = openPhoto(context, uri)
-            receipt = taken
-            removed = false
+            val taken = try {
+                openPhoto(context, uri)
+            } catch (e: Problem) {
+                // A blocked stream may fail after the old activity has been destroyed.
+                // That failure must not clear the selection now held by the new activity.
+                currentCoroutineContext().ensureActive()
+                pending = null
+                throw e
+            }
             var problem = ""
-            val byModel = if (house.vision == null) null else try {
-                withContext(Dispatchers.IO) { hearth.api!!.call<ReceiptFacts>("POST", "/receipts/read", buildJsonObject { put("image", taken.base64) }, patient = true) }
-            } catch (e: ApiError) { problem = "${e.message} The phone's own reader was used instead. "; null }
+            val byModel = if (destination == null) null else {
+                val api = hearth.api ?: throw Problem("Sign in again to continue.")
+                fun askAgain(latest: House): Nothing {
+                    // Keep the choice open even if the host disabled remote reading.
+                    provider = latest.vision?.url ?: destination
+                    throw Problem("Receipt scanning settings changed. Check the service and choose how to read the photo again.")
+                }
+                val live = hearth.liveHouse()
+                if (!live.canReadAt(destination) || currency != live.currency || hearth.api !== api) askAgain(live)
+                val body = buildJsonObject {
+                    put("image", taken.base64)
+                    put("provider", destination)
+                    put("currency", currency)
+                }
+                try {
+                    withContext(Dispatchers.IO) { api.call<ReceiptFacts>("POST", "/receipts/read", body, patient = true) }
+                } catch (e: ApiError) {
+                    // The service can change between the live check and the upload.
+                    if (e.status == 409) askAgain(hearth.liveHouse())
+                    problem = "${e.message} The phone's own reader was used instead. "
+                    null
+                }
+            }
             val facts = byModel ?: readReceiptText(readText(taken.bitmap, currency == "KRW"), currency, house.today)
-            if (description.isBlank()) facts.shop?.let { description = it }
-            facts.date?.let { date = it }
-            facts.amount?.let { amount = moneyInput(it, currency) }
-            found = problem + if (facts.amount != null) "Found a total of ${house.cash(facts.amount)}. Check it against the receipt before saving." else "Couldn't make out the total. The photo is attached, so just type the amount in."
+            // Commit the selection and the results together. Cancellation leaves the URI
+            // pending so recreation can resume local OCR or ask again before any upload.
+            receipt = if (attach) taken else null
+            receiptUri = if (attach) uri else null
+            pending = null
+            scannedShop = facts.shop.orEmpty()
+            scannedDate = facts.date ?: house.today
+            scannedAmount = facts.amount?.let { moneyInput(it, currency) }.orEmpty()
+            found = problem + if (facts.amount != null) "Found a total of ${house.cash(facts.amount)}. Check it against the receipt before saving." else "Couldn't make out the total. Type the amount in instead."
         }
-        LaunchedEffect(photo) { if (photo != null) scanPhoto(photo) }
+
+        val selected = pending
+        val destination = provider
+        LaunchedEffect(selected) {
+            if (selected != null && destination == null) scanPhoto(selected, attach = true)
+            else if (selected == null && receipt == null) {
+                receiptUri?.let { uri -> scan.run { receipt = openPhoto(context, uri) } }
+            }
+        }
 
         val attached by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, expense?.id) {
             if (expense?.hasReceipt == true) value = try { withContext(Dispatchers.IO) { decode(hearth.api!!.run { bytes(receiptUrl(expense.id)) })?.asImageBitmap() } } catch (_: ApiError) { null }
         }
-        val image = receipt?.let { remember(it) { it.bitmap.asImageBitmap() } } ?: attached.takeIf { !removed }
+        val image = receipt?.let { remember(it) { it.bitmap.asImageBitmap() } } ?: attached.takeIf { !removed && receiptUri == null }
         if (image != null) Image(image, "Receipt. Tap to change its size.", Modifier.fillMaxWidth().heightIn(max = if (full) 4000.dp else 220.dp).clickable(role = Role.Button) { full = !full }, contentScale = ContentScale.Fit)
-        Actions {
-            PhotoButtons(if (scan.busy) "Reading receipt…" else if (image != null) "Scan another" else "Scan receipt", !scan.busy) { scanPhoto(it) }
-            if ((image != null || (expense?.hasReceipt == true && !removed)) && !scan.busy) TextAction("Remove photo", { receipt = null; removed = true; found = "" })
+        if (selected != null && destination != null) {
+            val canSend = house.canReadAt(destination)
+            if (canSend) Column {
+                Text("Hearth can send this receipt for reading to:")
+                Text(destination.toUri().run { "$scheme://${encodedAuthority?.substringAfterLast('@')}" }, style = Strong)
+                Text("Or read it on this device without uploading or attaching the photo.")
+            } else {
+                Text("Hearth can't confirm the reading service. Read on this device without uploading or attaching the photo.")
+            }
+            Actions {
+                MainButton(if (scan.busy) "Reading receipt…" else "Read on this device only", { scanPhoto(selected, attach = false) }, enabled = !scan.busy)
+                if (canSend) QuietButton("Send for reading", { scanPhoto(selected, attach = true, destination = destination) }, enabled = !scan.busy)
+                TextAction("Cancel", { pending = null; scan.error = "" }, enabled = !scan.busy)
+            }
+        } else Actions {
+            PhotoButtons(if (scan.busy) "Reading receipt…" else if (image != null) "Scan another" else "Scan receipt", !scan.busy && !task.busy) {
+                scan.error = ""
+                found = ""
+                provider = house.vision?.url
+                pending = it
+            }
+            if ((receiptUri != null || (expense?.hasReceipt == true && !removed)) && !scan.busy) {
+                TextAction("Remove photo", { receipt = null; receiptUri = null; removed = true; found = "" })
+            }
+        }
+        if (receipt != null) {
+            val history = if (house.version != null) " It stays in History even if you delete the expense." else ""
+            Text("Saving shares this photo with your housemates.$history", style = Small)
         }
         if (found.isNotEmpty()) StatusNote(found)
         ErrorNote(scan.error)
-        Field("What was it for?", description, { description = it }, placeholder = "Weekly shop", max = 80)
-        SideBySide({ MoneyField("Amount", amount, { amount = it }, it) }) { DateField("Date", date, { date = it }, it) }
+        Field("What was it for?", description, { manualShop = it }, placeholder = "Weekly shop", max = 80)
+        SideBySide({ MoneyField("Amount", amount, { manualAmount = it }, it) }) { DateField("Date", date, { manualDate = it }, it) }
         val involved = expense?.let { listOf(it.payerId) + sharers }.orEmpty()
-        val split = splitFields(amount, expense?.shares, if (isEqual) Kind.EQUAL else Kind.EXACT, involved) { MemberChoice("Who paid?", payerId, { payerId = it }, it, involved) }
+        val split = splitFields(members, amount, expense?.shares, if (isEqual) Kind.EQUAL else Kind.EXACT, involved) { MemberChoice("Who paid?", payerId, { payerId = it }, it, involved) }
         OptionalNote(note) { note = it }
         ErrorNote(task.error)
         MainButton(if (expense != null) "Save expense" else "Add expense", {
+            if (split == null) return@MainButton
             task.run {
                 val body = buildJsonObject {
                     put("description", need(description, "The description")); put("note", note); put("amount", readMoney(amount, currency)); put("date", date); put("payerId", payerId)
+                    put("currency", currency)
+                    put("members", json.encodeToJsonElement(members))
                     put("split", json.encodeToJsonElement(split()))
                     val photo = receipt
                     if (photo != null) put("receipt", photo.base64) else if (removed) put("receipt", JsonNull)
                 }
-                if (expense != null) act("PUT", "/expenses/${expense.id}", body) else act("POST", "/expenses", body)
+                if (expense != null) act("PUT", "/expenses/${expense.id}", body, revision) else act("POST", "/expenses", body, key = key)
                 onClose()
             }
-        }, enabled = !task.busy && !scan.busy)
-        if (expense != null) Remove("Delete expense", "Delete ${expense.description}? Everyone's balance changes to match.", "/expenses/${expense.id}", onClose)
+        }, enabled = !task.busy && !scan.busy && pending == null && split != null && (receiptUri == null || receipt != null))
+        if (expense != null) Remove("Delete expense", "Delete ${expense.description}? Everyone's balance changes to match.", "/expenses/${expense.id}", onClose, revision)
     }
 }
 
@@ -406,27 +518,32 @@ fun ExpenseEditor(expense: Expense?, photo: Uri?, onClose: () -> Unit) {
 fun BillEditor(bill: Bill?, onClose: () -> Unit) = Editor(if (bill != null) "Edit monthly bill" else "Add monthly bill", onClose) {
     val house = LocalHouse.current
     val task = rememberTask()
+    val revision by rememberSaveable { mutableStateOf(bill?.revision) }
+    val key = if (bill == null) rememberOperationKey() else null
+    val members = rememberMembers()
     var description by rememberSaveable { mutableStateOf(bill?.description.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(bill?.note.orEmpty()) }
     var amount by rememberSaveable { mutableStateOf(bill?.let { moneyInput(it.amount, house.currency) }.orEmpty()) }
     var day by rememberSaveable { mutableIntStateOf(bill?.day ?: 1) }
     var payerId by rememberSaveable { mutableIntStateOf(bill?.payerId ?: house.me.id) }
     val start = bill?.split
-    val percentages = start?.percentages ?: start?.exactly?.let { apportion(ALL, it) } ?: splitEqually(ALL, start?.equally ?: house.active.map { it.id }, payerId)
+    val percentages = start?.percentages ?: start?.exactly?.let { apportion(ALL, it) } ?: splitEqually(ALL, start?.equally ?: members, payerId)
     Field("Bill", description, { description = it }, placeholder = "Broadband", max = 80)
     SideBySide({ MoneyField("Amount", amount, { amount = it }, it) }) { Choice("Due on day", day, (1..31).map { d -> d to "$d" }, { d -> day = d }, it, hint = if (day > 28) "In shorter months it's added on the last day." else "") }
-    val split = splitFields(amount, bill?.let { shareOut(it.split, it.amount, it.payerId) }, when { start?.percentages != null -> Kind.PERCENT; start?.exactly != null -> Kind.EXACT; else -> Kind.EQUAL }, percentages = percentages) { MemberChoice("Who pays it?", payerId, { payerId = it }, it) }
+    val split = splitFields(members, amount, bill?.let { shareOut(it.split, it.amount, it.payerId) }, when { start?.percentages != null -> Kind.PERCENT; start?.exactly != null -> Kind.EXACT; else -> Kind.EQUAL }, percentages = percentages) { MemberChoice("Who pays it?", payerId, { payerId = it }, it) }
     OptionalNote(note) { note = it }
     ErrorNote(task.error)
     MainButton(if (bill != null) "Save bill" else "Add bill", {
+        if (split == null) return@MainButton
         task.run {
             val body = buildJsonObject {
                 put("description", need(description, "The description")); put("note", note); put("amount", readMoney(amount, house.currency)); put("day", day); put("payerId", payerId)
+                put("members", json.encodeToJsonElement(members))
                 put("split", json.encodeToJsonElement(split()))
             }
-            if (bill != null) act("PUT", "/bills/${bill.id}", body) else act("POST", "/bills", body)
+            if (bill != null) act("PUT", "/bills/${bill.id}", body, revision) else act("POST", "/bills", body, key = key)
             onClose()
         }
-    }, enabled = !task.busy)
-    if (bill != null) Remove("Delete bill", "Stop adding ${bill.description} each month? Past ones stay in Spending.", "/bills/${bill.id}", onClose)
+    }, enabled = !task.busy && split != null)
+    if (bill != null) Remove("Delete bill", "Stop adding ${bill.description} each month? Past ones stay in Spending.", "/bills/${bill.id}", onClose, revision)
 }

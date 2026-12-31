@@ -33,9 +33,21 @@ class Store(private val dir: File) {
     var connection: Connection?
         get() = read("connection.json")
         set(v) = write("connection.json", v?.let { json.encodeToString(it) })
+    // A phone can outlive a debt. Don't keep payment handles or reminder destinations on disk.
     var snapshot: Snapshot?
-        get() = read("house.json")
-        set(v) = write("house.json", v?.let { json.encodeToString(it) })
+        get() {
+            val saved = read<Snapshot>("house.json") ?: return null
+            // Older installs wrote the full response. Replace it even on an offline first launch.
+            val h = saved.house
+            if (h.ntfyServer.isEmpty() && h.me.ntfyTopic == null && h.members.none { it.paypal != null || it.venmo != null || it.zelle != null }) return saved
+            return saved.redacted().also { write("house.json", json.encodeToString(it)) }
+        }
+        set(v) = write("house.json", v?.let { json.encodeToString(it.redacted()) })
+
+    private fun Snapshot.redacted() = copy(house = house.copy(
+        ntfyServer = "", me = house.me.copy(ntfyTopic = null),
+        members = house.members.map { it.copy(paypal = null, venmo = null, zelle = null) },
+    ))
     var reminders: Reminders
         get() = read("reminders.json") ?: Reminders()
         set(v) = write("reminders.json", json.encodeToString(v))

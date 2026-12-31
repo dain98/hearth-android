@@ -7,6 +7,9 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -31,6 +34,11 @@ import androidx.core.graphics.createBitmap
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.dain98.hearth.core.House
+import io.github.dain98.hearth.data.Screen
+import io.github.dain98.hearth.data.json
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Assume.assumeNotNull
 import org.junit.Rule
 import org.junit.Test
@@ -135,6 +143,72 @@ class WholeAppTest {
             press("Add expense")
             see("CORNER MARKET")
             see("$15.76")
+            // Exercise Share with a configured provider without ever contacting a real service.
+            val hearth = (InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as HearthApp).hearth
+            val api = hearth.api!!
+            runBlocking {
+                hearth.act("PUT", "/house/vision", json.parseToJsonElement("""{"url":"https://reader.invalid/v1","model":"reader"}"""))
+            }
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val shared = sharedReceipt(context)
+            val file = File(context.cacheDir, "photos/test.jpg")
+            val jpeg = file.readBytes()
+            // Hold the first open in progress until the activity has been recreated.
+            // The same URI then points at the real photo for the user's second choice.
+            check(file.delete())
+            Os.mkfifo(file.path, 384)
+            scenario.onActivity { it.startActivity(shared) }
+            val versioned = (hearth.screen.value as Screen.Home).house.version != null
+            if (versioned) {
+                see("https://reader.invalid")
+                press("Send for reading")
+            } else {
+                see("can't confirm the reading service")
+                rule.onNodeWithText("Send for reading").assertDoesNotExist()
+                press("Read on this device only")
+            }
+            var writer: java.io.FileDescriptor? = null
+            rule.waitUntil(5_000) {
+                try {
+                    writer = Os.open(file.path, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK, 0)
+                    true
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.ENXIO) throw e
+                    false
+                }
+            }
+            try {
+                check(file.delete())
+                file.writeBytes(jpeg)
+                scenario.recreate()
+                see("Read on this device only")
+                if (versioned) rule.onNodeWithText("Send for reading").assertIsEnabled()
+                else rule.onNodeWithText("Send for reading").assertDoesNotExist()
+            } finally {
+                Os.close(writer!!)
+            }
+            // The host now changes providers without updating this phone's prompt.
+            runBlocking {
+                api.send("PUT", "/house/vision", json.parseToJsonElement("""{"url":"https://other.invalid/v1","model":"reader"}"""))
+            }
+            if (versioned) {
+                press("Send for reading")
+                see("Receipt scanning settings changed")
+                see("https://other.invalid")
+                rule.onNodeWithText("https://reader.invalid").assertDoesNotExist()
+                rule.onNodeWithText("Send for reading").assertIsEnabled()
+            } else rule.onNodeWithText("Send for reading").assertDoesNotExist()
+            press("Read on this device only")
+            see("Found a total of $15.76.")
+            type("What was it for?", "Local scan")
+            press("Add expense")
+            see("You paid, all yours")
+            see("Local scan")
+            runBlocking {
+                val saved = api.call<House>("GET", "/house").expenses.single { it.description == "Local scan" }
+                assertFalse(saved.hasReceipt)
+                hearth.act("DELETE", "/house/vision")
+            }
 
             addMoney("Monthly bill")
             type("Bill", "Rent")
@@ -191,6 +265,39 @@ class WholeAppTest {
             type("Password", "password-1")
             press("Sign in")
             see("Bathroom")
+
+            // Older spending must open like the first page, without silently rebasing an open edit.
+            tab("Money")
+            val signedIn = hearth.api!!
+            fun purchase(description: String) = json.parseToJsonElement(
+                """{"description":"$description","amount":125,"payerId":1,"date":"2020-01-01","split":{"equally":[1]}}""",
+            )
+            val oldest = runBlocking {
+                val first = signedIn.call<House>("POST", "/expenses", purchase("Old tea"), key = "old-tea").expenses.single { it.description == "Old tea" }
+                repeat(50) { signedIn.send("POST", "/expenses", purchase("Other shop $it"), key = "other-shop-$it") }
+                hearth.refresh()
+                first
+            }
+            press("Show older spending")
+            press("Old tea")
+            see("Edit expense")
+            if ((hearth.screen.value as Screen.Home).house.version != null) {
+                runBlocking {
+                    signedIn.send("PUT", "/expenses/${oldest.id}", purchase("Changed elsewhere"), revision = oldest.revision)
+                    hearth.refresh()
+                }
+                type("What was it for?", "Stale edit")
+                press("Save expense")
+                see("This changed while you had it open.")
+                pressLabel("Close")
+                press("Show older spending")
+                press("Changed elsewhere")
+            }
+            type("What was it for?", "Tea and cake")
+            press("Save expense")
+            see("You paid, all yours")
+            if (rule.onAllNodesWithText("Show older spending").fetchSemanticsNodes().isNotEmpty()) press("Show older spending")
+            see("Tea and cake")
         }
         // A new start shows the house again without signing in.
         ActivityScenario.launch(MainActivity::class.java).use { see("Bathroom") }

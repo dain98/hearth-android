@@ -27,6 +27,7 @@ data class Chore(
     val weeks: List<List<Turn>>,
     val later: List<Turn>,
     val next: Turn,
+    val revision: Long? = null,
 ) {
     val turns get() = weeks.flatten() + later
 }
@@ -35,13 +36,17 @@ data class Chore(
 data class Expense(
     val id: Int, val description: String, val note: String = "", val amount: Long, val payerId: Int, val date: String,
     val isPayment: Boolean, val hasReceipt: Boolean, val shares: List<Share>,
+    val revision: Long? = null,
 )
 
 @Serializable
-data class Bill(val id: Int, val description: String, val note: String = "", val amount: Long, val payerId: Int, val day: Int, val nextOn: String, val split: Split)
+data class Spending(val expenses: List<Expense>, val moreExpenses: Boolean)
 
 @Serializable
-data class Supply(val id: Int, val name: String, val lastsDays: Int, val stockedOn: String, val daysLeft: Int, val needed: Boolean, val out: Boolean)
+data class Bill(val id: Int, val description: String, val note: String = "", val amount: Long, val payerId: Int, val day: Int, val nextOn: String, val split: Split, val revision: Long? = null)
+
+@Serializable
+data class Supply(val id: Int, val name: String, val lastsDays: Int, val stockedOn: String, val daysLeft: Int, val needed: Boolean, val out: Boolean, val revision: Long? = null)
 
 @Serializable
 data class Note(val id: Int, val title: String, val body: String, val editedBy: Int, val editedOn: String, val revision: Int)
@@ -56,6 +61,7 @@ data class House(
     val today: String, val week: Int, val ntfyServer: String, val ledger: Long, val vision: Vision? = null,
     val members: List<Member>, val chores: List<Chore>, val expenses: List<Expense>, val balances: List<Balance>,
     val transfers: List<Transfer>, val bills: List<Bill>, val supplies: List<Supply>, val notes: List<Note> = emptyList(),
+    val version: Long? = null, val moreExpenses: Boolean = false,
 ) {
     val active get() = members.filter { it.active }
     fun member(id: Int) = members.first { it.id == id }
