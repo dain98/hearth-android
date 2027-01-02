@@ -332,10 +332,10 @@ fun CheckRow(checked: Boolean, onChange: (Boolean) -> Unit, content: @Composable
     }
 
 @Composable
-fun SwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) =
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch, onValueChange = onChange), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+fun SwitchRow(label: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, enabled = enabled, role = Role.Switch, onValueChange = onChange), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
-        Switch(on, null, colors = SwitchDefaults.colors(Cloth, Linen, Linen, Faded, Cloth, Seam))
+        Switch(on, null, enabled = enabled, colors = SwitchDefaults.colors(Cloth, Linen, Linen, Faded, Cloth, Seam))
     }
 
 @Composable

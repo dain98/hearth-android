@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
+import java.time.Instant
 
 sealed interface Screen {
     data object Starting : Screen
@@ -29,7 +30,12 @@ sealed interface Screen {
 }
 
 /** The current snapshot, plus any older spending loaded for that version of the house. */
-class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dispatchers.IO) {
+class Hearth(
+    private val store: Store, private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val schedule: (Reminders) -> Unit = {},
+) {
+    private val phone by lazy { MutableStateFlow(store.reminders) }
+    val reminders: StateFlow<Reminders> get() = phone
     private val state = MutableStateFlow<Screen>(Screen.Starting)
     val screen: StateFlow<Screen> = state
     @Volatile var api: Api? = null
@@ -50,23 +56,31 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
     private fun use(base: String, cookies: List<SavedCookie> = emptyList()) = Api(base.asUrl(), cookies, { store.connection = Connection(base, it) }).also { api = it }
 
     /** Shows the last house this phone saw, then catches up. */
-    suspend fun start() = withContext(io) {
-        turn.withLock {
-            if (state.value !is Screen.Starting) return@withLock
-            val c = store.connection
-            if (c == null) { state.value = Screen.Connect; return@withLock }
-            use(c.base, c.cookies)
-            store.snapshot?.takeIf { it.base == c.base && c.cookies.isNotEmpty() }?.let {
-                api!!.memberId = it.house.me.id
-                state.value = Screen.Home(it.house, "Connecting to Hearth.", fromCache = true)
-            }
+    suspend fun start() = sync(startingOnly = true)
+
+    private fun restore() {
+        val c = store.connection
+        if (c == null) {
+            savePhone(Reminders())
+            state.value = Screen.Connect
+            return
         }
-        refresh()
+        use(c.base, c.cookies)
+        val saved = store.snapshot?.takeIf { it.base == c.base && c.cookies.isNotEmpty() }
+        if (saved != null) {
+            api!!.memberId = saved.house.me.id
+            // Bind pre-upgrade phone settings to the last signed-in housemate, not the next one.
+            savePhone(phone.value.forHouse(c.base, saved.house.me))
+            state.value = Screen.Home(saved.house, "Connecting to Hearth.", fromCache = true)
+        } else if (phone.value.base != c.base || c.cookies.isEmpty()) {
+            savePhone(Reminders())
+        }
     }
 
     private fun show(house: House) {
         val api = api!!
         api.memberId = house.me.id
+        savePhone(phone.value.forHouse(api.base.toString(), house.me))
         val previous = (state.value as? Screen.Home)?.house
         // Leave older pages in memory on an unchanged refresh, never in the offline copy.
         val same = house.version != null && previous != null && previous.version == house.version && previous.me.id == house.me.id
@@ -78,6 +92,7 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
     }
 
     private fun signedOut() {
+        savePhone(Reminders())
         store.snapshot = null
         val base = api!!.base.toString()
         use(base)
@@ -89,13 +104,56 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
         val session = api.call<Session>("GET", "/session")
         if (session.signedIn) show(api.call("GET", "/house"))
         else {
+            savePhone(Reminders())
             store.snapshot = null
             api.memberId = null
             state.value = Screen.Enter(api.base.toString(), session)
         }
     }
 
-    suspend fun refresh(): Unit = withContext(io) { launch { turn.withLock { catchUp() } }.also { refreshing = it }.join() }
+    suspend fun refresh() = sync()
+
+    private suspend fun sync(startingOnly: Boolean = false, after: () -> Unit = {}) = withContext(io) {
+        launch {
+            turn.withLock {
+                if (state.value is Screen.Starting) restore() else if (startingOnly) return@withLock
+                catchUp()
+                after()
+            }
+        }.also { refreshing = it }.join()
+    }
+
+    private fun savePhone(next: Reminders) {
+        val old = phone.value
+        if (next == old) return
+        store.reminders = next
+        phone.value = next
+        if (next.on != old.on || next.activity != old.activity) schedule(next)
+    }
+
+    suspend fun remind(on: Boolean) = withContext(io + NonCancellable) {
+        authenticated { api, home ->
+            if (on == phone.value.on) return@authenticated
+            if (!on) {
+                savePhone(phone.value.copy(on = false, activity = false, lastAlert = null))
+                return@authenticated
+            }
+            // Never baseline from an old screen. Offline, wait for the first live feed.
+            val me = if (home.offline == null) api.call<House>("GET", "/house").also(::show).me
+                else home.house.me.copy(alerts = null)
+            if (me.id != home.house.me.id) throw ApiError(-1, "The housemate signed in has changed.")
+            savePhone(phone.value.copy(on = true).forHouse(api.base.toString(), me))
+        }
+    }
+
+    /** Keep the fetch, delivery and cursor update in the same turn as sign-out and settings changes. */
+    suspend fun checkReminders(now: Instant, notify: (daily: String?, activity: String?) -> Unit) {
+        if (!phone.value.on) return
+        sync {
+            val home = state.value as? Screen.Home ?: return@sync
+            savePhone(phone.value.deliver(home, now, notify))
+        }
+    }
 
     private suspend fun catchUp() {
         val api = api ?: return
@@ -187,6 +245,7 @@ class Hearth(private val store: Store, private val io: CoroutineDispatcher = Dis
     suspend fun changeAddress() = withContext(io) {
         now {
             api = null
+            savePhone(Reminders())
             store.connection = null
             store.snapshot = null
             state.value = Screen.Connect

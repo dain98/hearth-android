@@ -202,6 +202,7 @@ private fun Editing(what: String, house: House, photo: Uri?, open: (String) -> U
         "bought" -> Existing(house.supplies.find { it.id == id }) { s -> if (s != null) BoughtEditor(s, close) }
         "note" -> Existing(house.notes.find { it.id == id }) { NoteEditor(it, close) }
         "me" -> MeEditor(close)
+        "notifications" -> NotificationEditor(close)
         "house" -> HouseEditor(close)
         "vision" -> VisionEditor(close)
     }

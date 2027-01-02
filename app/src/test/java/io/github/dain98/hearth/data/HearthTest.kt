@@ -19,6 +19,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 class HearthTest {
@@ -30,7 +31,7 @@ class HearthTest {
     @After fun down() = server.close()
 
     private val base get() = server.url("/").toString()
-    private fun house(name: String) = """{"me":{"id":1,"ntfyTopic":null},"name":"$name","currency":"USD","timezone":"UTC","reminderHour":18,"today":"2026-12-29","week":2973,"ntfyServer":"https://ntfy.sh","ledger":0,"vision":null,
+    private fun house(name: String, me: String = """{"id":1,"ntfyTopic":null}""") = """{"me":$me,"name":"$name","currency":"USD","timezone":"UTC","reminderHour":18,"today":"2026-12-29","week":2973,"ntfyServer":"https://ntfy.sh","ledger":0,"vision":null,
         "members":[{"id":1,"name":"Dain","color":"#edbd45","avatar":null,"isHost":true,"active":true,"paypal":null,"venmo":null,"zelle":null}],"chores":[],"expenses":[],"balances":[{"memberId":1,"amount":0}],"transfers":[],"bills":[],"supplies":[],"somethingNew":[1]}"""
     private fun answer(body: String, code: Int = 200, cookie: String? = null) = server.enqueue(MockResponse.Builder().code(code).body(body).apply { cookie?.let { addHeader("Set-Cookie", it) } }.build())
     private val yes = """{"needsSetup":false,"needsCode":false,"signedIn":true}"""
@@ -59,6 +60,80 @@ class HearthTest {
         assertEquals(emptyList<SavedCookie>(), store.connection!!.cookies)
         assertNull(store.snapshot)
         assertTrue(hearth.screen.value is Screen.Enter)
+    }
+
+    private fun feed(id: Long, member: Int = 1) = house("Ping Pong",
+        """{"id":$member,"notifications":{"notes":true},"alerts":[{"id":$id,"kind":"notes","message":"A house note changed."}]}""")
+    private val morning = Instant.parse("2026-12-29T08:00:00Z")
+
+    @Test fun `phone enable starts at the live feed and neither restarts nor re-enabling replay it`() = runBlocking {
+        val hearth = home(feed(1))
+        answer(feed(2))
+        hearth.remind(true)
+        assertNull(store.snapshot!!.house.me.alerts)
+        val restarted = Hearth(Store(folder.root))
+        val received = mutableListOf<String?>()
+        suspend fun poll(id: Long) {
+            answer(yes); answer(feed(id))
+            restarted.checkReminders(morning) { _, activity -> received.add(activity) }
+        }
+        poll(2)
+        assertTrue(received.isEmpty())
+        poll(3)
+        poll(3)
+        assertEquals(listOf("A house note changed."), received)
+        restarted.remind(false)
+        answer(feed(4))
+        restarted.remind(true)
+        poll(4)
+        assertEquals(listOf("A house note changed."), received)
+        answer("{}")
+        restarted.signOut()
+        assertEquals(Reminders(), store.reminders)
+    }
+
+    @Test fun `starting from an empty feed receives the first alert after opting in elsewhere`() = runBlocking {
+        val quiet = house("Ping Pong", """{"id":1,"notifications":{},"alerts":[]}""")
+        val hearth = home(quiet)
+        answer(quiet)
+        hearth.remind(true)
+        assertTrue(!store.reminders.activity)
+        answer(yes); answer(feed(1))
+        var received: String? = null
+        hearth.checkReminders(morning) { _, activity -> received = activity }
+        assertEquals("A house note changed.", received)
+        assertTrue(store.reminders.activity)
+        answer(yes); answer(quiet)
+        hearth.refresh()
+        assertTrue(store.reminders.on && !store.reminders.activity)
+        assertEquals(1L, store.reminders.lastAlert)
+    }
+
+    @Test fun `a failed worker refresh never delivers activity from a previous screen`() = runBlocking {
+        val hearth = home(feed(1))
+        answer(feed(1))
+        hearth.remind(true)
+        answer(yes); answer(feed(2))
+        hearth.refresh()
+        answer("{}", 503)
+        hearth.checkReminders(morning) { _, _ -> throw AssertionError("Delivered stale activity") }
+        answer(yes); answer(feed(2))
+        var received: String? = null
+        hearth.checkReminders(morning) { _, activity -> received = activity }
+        assertEquals("A house note changed.", received)
+    }
+
+    @Test fun `old reminder settings keep their daily stamp but baseline on upgrade and stop on a member change`() = runBlocking {
+        home()
+        folder.root.resolve("reminders.json").writeText("""{"on":true,"sentOn":"2026-12-29"}""")
+        val hearth = Hearth(store)
+        answer(yes); answer(feed(5))
+        hearth.checkReminders(morning) { _, _ -> throw AssertionError("Replayed the old feed") }
+        assertEquals("2026-12-29", store.reminders.sentOn)
+        assertTrue(store.reminders.activity)
+        answer(yes); answer(feed(6, member = 2))
+        hearth.checkReminders(morning) { _, _ -> throw AssertionError("Delivered to another member") }
+        assertEquals(Reminders(), store.reminders)
     }
 
     @Test fun `the last house still shows when the server is gone`() = runBlocking {
