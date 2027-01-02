@@ -17,8 +17,8 @@ android {
         applicationId = "io.github.dain98.hearth"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     if (keystore != null) signingConfigs.create("release") {

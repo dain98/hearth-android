@@ -10,7 +10,6 @@ import java.nio.file.StandardCopyOption
 
 /** Which house this phone belongs to, and its sign-in. */
 @Serializable data class Connection(val base: String, val cookies: List<SavedCookie> = emptyList())
-@Serializable data class Reminders(val on: Boolean = false, val sentOn: String? = null)
 @Serializable data class Snapshot(val base: String, val house: House)
 
 /** Small files in private storage that's never backed up or copied to another phone. */
@@ -39,13 +38,13 @@ class Store(private val dir: File) {
             val saved = read<Snapshot>("house.json") ?: return null
             // Older installs wrote the full response. Replace it even on an offline first launch.
             val h = saved.house
-            if (h.ntfyServer.isEmpty() && h.me.ntfyTopic == null && h.members.none { it.paypal != null || it.venmo != null || it.zelle != null }) return saved
+            if (h.ntfyServer.isEmpty() && h.me.ntfyTopic == null && h.me.alerts == null && h.members.none { it.paypal != null || it.venmo != null || it.zelle != null }) return saved
             return saved.redacted().also { write("house.json", json.encodeToString(it)) }
         }
         set(v) = write("house.json", v?.let { json.encodeToString(it.redacted()) })
 
     private fun Snapshot.redacted() = copy(house = house.copy(
-        ntfyServer = "", me = house.me.copy(ntfyTopic = null),
+        ntfyServer = "", me = house.me.copy(ntfyTopic = null, alerts = null),
         members = house.members.map { it.copy(paypal = null, venmo = null, zelle = null) },
     ))
     var reminders: Reminders

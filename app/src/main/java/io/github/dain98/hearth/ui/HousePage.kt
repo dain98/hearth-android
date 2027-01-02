@@ -22,7 +22,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,12 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.createBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.dain98.hearth.data.Screen
-import io.github.dain98.hearth.HearthApp
 import io.github.dain98.hearth.core.LinkPath
+import io.github.dain98.hearth.core.Notice
 import io.github.dain98.hearth.core.ReceiptFacts
+import io.github.dain98.hearth.data.Screen
+import io.github.dain98.hearth.data.notificationChanges
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -99,6 +98,7 @@ fun HousePage(open: (String) -> Unit) {
     Column {
         Title("Settings")
         NavRow("You and how you get paid", { open("me") })
+        if (house.me.notifications != null) NavRow("Notifications", { open("notifications") })
         if (house.myself.isHost) NavRow("House settings", { open("house") })
         if (house.myself.isHost) NavRow("Receipt scanning", { open("vision") })
         PhoneReminders()
@@ -113,20 +113,81 @@ fun HousePage(open: (String) -> Unit) {
 @Composable
 private fun PhoneReminders() {
     val house = LocalHouse.current
-    val app = LocalContext.current.applicationContext as HearthApp
-    val scope = rememberCoroutineScope()
-    var on by remember { mutableStateOf(app.reminders.on) }
+    val app = LocalContext.current
+    val hearth = LocalHearth.current
+    val phone by hearth.reminders.collectAsStateWithLifecycle()
+    val task = rememberTask()
     var refused by rememberSaveable { mutableStateOf(false) }
-    fun turn(to: Boolean) { on = to; scope.launch(Dispatchers.IO) { app.remind(to) } }
+    fun turn(to: Boolean) = task.run { hearth.remind(to) }
     val ask = rememberLauncherForActivityResult(RequestPermission()) { yes -> refused = !yes; if (yes) turn(true) }
     Column {
-        SwitchRow("Remind me on this phone", on) { to ->
+        SwitchRow("Remind me on this phone", phone.on, enabled = !task.busy) { to ->
             val allowed = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (to && !allowed) ask.launch(Manifest.permission.POST_NOTIFICATIONS) else { refused = false; turn(to) }
         }
-        if (on) Text("Your chores and low supplies, once a day, some time after ${"%02d:00".format(house.reminderHour)} house time. Android decides the exact moment." + if (house.me.ntfyTopic != null) " You also get these through ntfy, so you may want only one of them." else "", style = Small)
+        if (phone.on) {
+            val daily = Notice.entries.any { it.daily && house.me.wants(it) }
+            Text(buildString {
+                if (daily) append("Daily reminders after ${"%02d:00".format(house.reminderHour)} house time. ")
+                if (phone.activity) append("This phone checks for activity about every 15 minutes. ")
+                if (daily || phone.activity) {
+                    append("Android decides the exact timing.")
+                    if (house.me.ntfyTopic != null) append(" You also get notifications through ntfy.")
+                } else append("All topics are off. Choose some under Notifications.")
+            }, style = Small)
+        }
         if (refused) ErrorNote("Android is blocking notifications from Hearth. Allow them in the phone's settings, then try again.")
+        ErrorNote(task.error)
     }
+}
+
+@Composable
+fun NotificationEditor(onClose: () -> Unit) = Editor("Notifications", onClose) {
+    val house = LocalHouse.current
+    val me = house.me
+    val screen by LocalHearth.current.screen.collectAsStateWithLifecycle()
+    if ((screen as? Screen.Home)?.fromCache == true || me.notifications == null) {
+        StatusNote("Connect to an up-to-date Hearth server to change your notifications.")
+        return@Editor
+    }
+    val task = rememberTask()
+    var edits by rememberSaveable { mutableStateOf(emptyMap<Notice, Boolean>()) }
+    val changes = remember(edits, me.notifications) { notificationChanges(me, edits) }
+    @Composable
+    fun Option(notice: Notice, label: String) {
+        SwitchRow(label, edits[notice] ?: me.wants(notice), enabled = !task.busy) { value ->
+            edits = if (value == me.wants(notice)) edits - notice else edits + (notice to value)
+        }
+    }
+    Text("Your choices apply to all your devices and ntfy. They don’t turn on delivery. Use “Remind me on this phone” under House for that.", style = Small)
+    Column {
+        Title("Daily reminder")
+        Text("One summary after ${"%02d:00".format(house.reminderHour)} house time, only when there’s something to do.", style = Small)
+        Option(Notice.DUE_TODAY, "My chores due today")
+        Option(Notice.OVERDUE, "My unfinished chores from yesterday")
+        Option(Notice.LOW_SUPPLIES, "Supplies running low")
+    }
+    Column {
+        Title("Money")
+        Text("Only spending that involves you. You won’t get alerts for your own actions.", style = Small)
+        Option(Notice.EXPENSES, "New expenses")
+        Option(Notice.BILLS, "Monthly bills added to spending")
+        Option(Notice.PAYMENTS, "Payments recorded")
+        Option(Notice.CHANGES, "Expenses or payments edited, deleted or undone")
+    }
+    Column {
+        Title("Around the house")
+        Text("When a housemate makes a change.", style = Small)
+        Option(Notice.HANDOVERS, "My turns handed over or swapped")
+        Option(Notice.COMPLETIONS, "Chores completed or reopened")
+        Option(Notice.SUPPLIES, "Supplies marked out or restocked")
+        Option(Notice.NOTES, "House notes added, edited or deleted")
+    }
+    Text("Activity alerts leave out names, amounts and note text. Android checks about every 15 minutes and may take longer.", style = Small)
+    ErrorNote(task.error)
+    MainButton("Save notifications", {
+        task.run { act("PUT", "/me/notifications", changes); onClose() }
+    }, enabled = !task.busy && changes.isNotEmpty())
 }
 
 @Composable

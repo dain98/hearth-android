@@ -51,7 +51,22 @@ data class Supply(val id: Int, val name: String, val lastsDays: Int, val stocked
 @Serializable
 data class Note(val id: Int, val title: String, val body: String, val editedBy: Int, val editedOn: String, val revision: Int)
 
-@Serializable data class Me(val id: Int, val ntfyTopic: String? = null)
+enum class Notice(val key: String, val daily: Boolean = false) {
+    DUE_TODAY("dueToday", true), OVERDUE("overdue", true), LOW_SUPPLIES("lowSupplies", true),
+    EXPENSES("expenses"), BILLS("bills"), PAYMENTS("payments"), CHANGES("changes"),
+    HANDOVERS("handovers"), COMPLETIONS("completions"), SUPPLIES("supplies"), NOTES("notes"),
+}
+
+@Serializable data class Alert(val id: Long, val kind: String, val message: String)
+
+@Serializable
+data class Me(
+    val id: Int, val ntfyTopic: String? = null,
+    val notifications: Map<String, Boolean>? = null, val alerts: List<Alert>? = null,
+) {
+    fun wants(notice: Notice) = notifications?.get(notice.key) ?: notice.daily
+    val wantsActivity get() = Notice.entries.any { !it.daily && wants(it) }
+}
 @Serializable data class Balance(val memberId: Int, val amount: Long)
 @Serializable data class Vision(val url: String, val model: String, val hasKey: Boolean)
 
@@ -84,7 +99,12 @@ fun myTurns(house: House): List<Pair<Chore, Turn>> = house.chores.mapNotNull { c
 /** What to tell this housemate on `date`: the server's own reminder, worked out from the same rules. */
 fun reminderFor(house: House, date: String): String? {
     fun due(on: String) = house.chores.filter { c -> c.turns.any { it.due == on && it.memberId == house.me.id && !it.done && !it.missed } }.joinToString { it.name }
-    val low = house.supplies.filter { it.needed }.joinToString { it.name }
-    return listOf("Due today: " to due(date), "Still to do: " to due(addDays(date, -1)), "Running low: " to low)
-        .filter { it.second.isNotEmpty() }.joinToString("\n") { it.first + it.second }.ifEmpty { null }
+    return buildList {
+        if (house.me.wants(Notice.DUE_TODAY)) due(date).takeIf { it.isNotEmpty() }?.let { add("Due today: $it") }
+        if (house.me.wants(Notice.OVERDUE)) due(addDays(date, -1)).takeIf { it.isNotEmpty() }?.let { add("Still to do: $it") }
+        if (house.me.wants(Notice.LOW_SUPPLIES)) {
+            val low = house.supplies.filter { it.needed }.joinToString { it.name }
+            if (low.isNotEmpty()) add("Running low: $low")
+        }
+    }.joinToString("\n").ifEmpty { null }
 }
