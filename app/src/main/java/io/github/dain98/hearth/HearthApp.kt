@@ -18,6 +18,7 @@ import io.github.dain98.hearth.data.Hearth
 import io.github.dain98.hearth.data.Reminders
 import io.github.dain98.hearth.data.Store
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private const val REMINDERS = "reminders"
@@ -35,9 +36,8 @@ class HearthApp : Application() {
             work.enqueueUniquePeriodicWork(REMINDERS, ExistingPeriodicWorkPolicy.UPDATE, request)
         } else {
             work.cancelUniqueWork(REMINDERS)
-            val notifications = NotificationManagerCompat.from(this)
-            notifications.cancel(DAILY_ID)
-            notifications.cancel(ACTIVITY_ID)
+            // Include every unread activity batch when this phone signs out or opts out.
+            NotificationManagerCompat.from(this).cancelAll()
         }
     }
 }
@@ -59,7 +59,9 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!notifications.areNotificationsEnabled()) return
         notifications.createNotificationChannel(NotificationChannel(channel, name, NotificationManager.IMPORTANCE_DEFAULT))
         val tap = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        notifications.notify(id, NotificationCompat.Builder(app, channel)
+        // Only the daily summary replaces its predecessor.
+        val tag = if (id == ACTIVITY_ID) UUID.randomUUID().toString() else null
+        notifications.notify(tag, id, NotificationCompat.Builder(app, channel)
             .setSmallIcon(R.drawable.ic_notification).setContentTitle("Hearth").setContentText(text.lineSequence().first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(tap).setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build())

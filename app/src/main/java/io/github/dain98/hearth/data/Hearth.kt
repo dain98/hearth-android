@@ -139,8 +139,14 @@ class Hearth(
                 return@authenticated
             }
             // Never baseline from an old screen. Offline, wait for the first live feed.
-            val me = if (home.offline == null) api.call<House>("GET", "/house").also(::show).me
-                else home.house.me.copy(alerts = null)
+            val live = if (home.offline != null) null else try {
+                api.call<House>("GET", "/house").also(::show)
+            } catch (e: ApiError) {
+                if (e.status != 0) throw e
+                state.value = home.copy(offline = e.message)
+                null
+            }
+            val me = live?.me ?: home.house.me.copy(alerts = null)
             if (me.id != home.house.me.id) throw ApiError(-1, "The housemate signed in has changed.")
             savePhone(phone.value.copy(on = true).forHouse(api.base.toString(), me))
         }

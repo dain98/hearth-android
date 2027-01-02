@@ -109,6 +109,29 @@ class HearthTest {
         assertEquals(1L, store.reminders.lastAlert)
     }
 
+    @Test fun `disconnecting just before enabling reminders opts in without replaying old alerts`() = runBlocking {
+        val hearth = home(feed(1))
+        // Drop midway through the body, after OkHttp's automatic GET retry window.
+        server.enqueue(MockResponse.Builder().body("{}").setHeader("Content-Length", "20").setHeader("Connection", "close").build())
+        hearth.remind(true)
+        assertTrue(store.reminders.on)
+        assertNull(store.reminders.lastAlert)
+        answer(yes); answer(feed(2))
+        hearth.checkReminders(morning) { _, _ -> throw AssertionError("Replayed the first live feed") }
+        answer(yes); answer(feed(3))
+        val received = mutableListOf<String?>()
+        hearth.checkReminders(morning) { _, activity -> received.add(activity) }
+        assertEquals(listOf("A house note changed."), received)
+    }
+
+    @Test fun `an expired session cannot opt into notifications`() = runBlocking {
+        val hearth = home(feed(1))
+        answer("{}", 401)
+        assertEquals(401, error { hearth.remind(true) }.status)
+        assertTrue(!store.reminders.on)
+        assertTrue(hearth.screen.value is Screen.Enter)
+    }
+
     @Test fun `a failed worker refresh never delivers activity from a previous screen`() = runBlocking {
         val hearth = home(feed(1))
         answer(feed(1))
