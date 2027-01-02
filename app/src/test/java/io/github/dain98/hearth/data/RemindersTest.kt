@@ -77,6 +77,15 @@ class RemindersTest {
         assertEquals(listOf("Due today: Bins\nStill to do: Dishes\nRunning low: Tea" to "Edited\nNote added", null to "Bill posted"), sent)
     }
 
+    @Test fun `activity keeps unread batches together and counts overflow until dismissed`() {
+        var unread = UnreadActivity().append("First\nSecond").append("Third")
+        assertEquals("Third\nSecond\nFirst", unread.summary())
+        for (i in 4..100) unread = unread.append("Update $i")
+        assertEquals(100, unread.count)
+        assertEquals((100 downTo 71).map { "Update $it" } + "+ 70 earlier updates", unread.summary().lines())
+        assertEquals("After dismissal", UnreadActivity().append("After dismissal").summary())
+    }
+
     @Test fun `a new house at another address cannot inherit this phone's consent even for the same member id`() {
         val phone = Reminders(on = true, sentOn = today, lastAlert = 100).forHouse(base, Me(1))
         assertEquals(Reminders(), phone.forHouse("https://other.test/", Me(1)))

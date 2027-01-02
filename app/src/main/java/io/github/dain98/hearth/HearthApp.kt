@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.CoroutineWorker
@@ -15,15 +16,16 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.dain98.hearth.data.Hearth
+import io.github.dain98.hearth.data.UnreadActivity
 import io.github.dain98.hearth.data.Reminders
 import io.github.dain98.hearth.data.Store
 import java.time.Instant
-import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private const val REMINDERS = "reminders"
 private const val DAILY_ID = 1
 private const val ACTIVITY_ID = 2
+private const val UNREAD = "hearth.unread"
 
 class HearthApp : Application() {
     val hearth by lazy { Hearth(Store(noBackupFilesDir), schedule = ::schedule) }
@@ -36,8 +38,9 @@ class HearthApp : Application() {
             work.enqueueUniquePeriodicWork(REMINDERS, ExistingPeriodicWorkPolicy.UPDATE, request)
         } else {
             work.cancelUniqueWork(REMINDERS)
-            // Include every unread activity batch when this phone signs out or opts out.
-            NotificationManagerCompat.from(this).cancelAll()
+            val notifications = NotificationManagerCompat.from(this)
+            notifications.cancel(DAILY_ID)
+            notifications.cancel(ACTIVITY_ID)
         }
     }
 }
@@ -59,11 +62,18 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!notifications.areNotificationsEnabled()) return
         notifications.createNotificationChannel(NotificationChannel(channel, name, NotificationManager.IMPORTANCE_DEFAULT))
         val tap = PendingIntent.getActivity(app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        // Only the daily summary replaces its predecessor.
-        val tag = if (id == ACTIVITY_ID) UUID.randomUUID().toString() else null
-        notifications.notify(tag, id, NotificationCompat.Builder(app, channel)
-            .setSmallIcon(R.drawable.ic_notification).setContentTitle("Hearth").setContentText(text.lineSequence().first())
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(tap).setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build())
+        val builder = NotificationCompat.Builder(app, channel)
+            .setSmallIcon(R.drawable.ic_notification).setContentTitle("Hearth").setContentIntent(tap)
+            .setAutoCancel(true).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        // Android owns the unread state: a tap or dismissal removes the previous summary.
+        val body = if (id == ACTIVITY_ID) {
+            val previous = app.getSystemService(NotificationManager::class.java).activeNotifications
+                .firstOrNull { it.id == ACTIVITY_ID && it.tag == null }?.notification
+            val unread = UnreadActivity(previous?.extras?.getStringArrayList(UNREAD).orEmpty(), previous?.number ?: 0).append(text)
+            builder.setNumber(unread.count).addExtras(Bundle().apply { putStringArrayList(UNREAD, ArrayList(unread.lines)) })
+            unread.summary()
+        } else text
+        builder.setContentText(body.lineSequence().first()).setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        notifications.notify(id, builder.build())
     }
 }

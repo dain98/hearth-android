@@ -15,6 +15,20 @@ fun notificationChanges(me: Me, edits: Map<Notice, Boolean>) = buildJsonObject {
     for ((notice, value) in edits) if (value != me.wants(notice)) put(notice.key, value)
 }
 
+/** Newest first, with an explicit count for anything that no longer fits in the shade. */
+internal class UnreadActivity(val lines: List<String> = emptyList(), val count: Int = 0) {
+    fun append(batch: String): UnreadActivity {
+        val incoming = batch.lines()
+        val recent = (incoming.asReversed() + lines).take(30)
+        return UnreadActivity(recent, count + incoming.size)
+    }
+
+    fun summary(): String = buildString {
+        append(lines.joinToString("\n"))
+        if (count > lines.size) append("\n+ ${count - lines.size} earlier updates")
+    }
+}
+
 private fun reminderDue(house: House, now: Instant, sentOn: String?): String? {
     val there = now.atZone(runCatching { ZoneId.of(house.timezone) }.getOrDefault(ZoneId.systemDefault()))
     val date = there.toLocalDate().toString()
